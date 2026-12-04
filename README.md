@@ -45,12 +45,12 @@ cd mgu-apps
 node release/build_catalog.js
 ```
 
-Pull the latest commit from `idrive7-cluster-metrics` and update the submodule pointer:
+Pull the latest commit from `idrive7-cluster-plus` and update the submodule pointer:
 
 ```sh
-git -C idrive7-cluster-metrics pull origin main
-git add idrive7-cluster-metrics
-git commit -m "Update idrive7-cluster-metrics"
+git -C idrive7-cluster-plus pull origin main
+git add idrive7-cluster-plus
+git commit -m "Update idrive7-cluster-plus"
 ```
 
 Pushing a `v*.*.*` tag triggers the **Publish MGU Store Release** GitHub Actions workflow, which checks out nested submodules recursively and publishes the versioned `.tgz` package plus the rolling `catalog` release.

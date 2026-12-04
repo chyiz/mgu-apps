@@ -19,8 +19,8 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Run idrive7-cluster-metrics test suite
-        working-directory: idrive7-cluster-metrics
+      - name: Run idrive7-cluster-plus test suite
+        working-directory: idrive7-cluster-plus
         run: |
           npm ci --no-audit --no-fund
           python3 vendor/cauliflowermossgrape-idrive7-apps/kit/tools/build.py --stub-sdk cluster_metrics

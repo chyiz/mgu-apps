@@ -1,5 +1,5 @@
-[submodule "idrive7-cluster-metrics"]
-	path = idrive7-cluster-metrics
+[submodule "idrive7-cluster-plus"]
+	path = idrive7-cluster-plus
 	url = https://github.com/chyiz/idrive7-cluster-plus.git
 [submodule "idrive7-hybrid-capture"]
 	path = idrive7-hybrid-capture
