@@ -22,7 +22,6 @@ jobs:
       - name: Run idrive7-cluster-plus test suite
         working-directory: idrive7-cluster-plus
         run: |
-          npm ci --no-audit --no-fund
           python3 scripts/mgu_build.py --stub-sdk cluster_metrics
           node test/run_tests.js
           rm -rf dist oap-sdk
