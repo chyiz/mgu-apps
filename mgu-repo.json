@@ -13,7 +13,7 @@
       },
       "uninstallable": true,
       "build": {
-        "python": "idrive7-cluster-plus/vendor/cauliflowermossgrape-idrive7-apps/kit/tools/build.py",
+        "python": "idrive7-cluster-plus/scripts/mgu_build.py",
         "args": ["{id}"],
         "sdk": "idrive7-cluster-plus/oap-sdk",
         "output": "idrive7-cluster-plus/dist/{id}@{version}.tgz"
