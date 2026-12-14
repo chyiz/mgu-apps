@@ -10,6 +10,7 @@
  *
  * Usage:
  *   node release/build_catalog.js [--out dist] [--base-url https://github.com/<owner>/<repo>/releases/download/<tag>]
+ *                                 [--only id1,id2] [--merge-catalog path/to/existing-catalog.json]
  */
 
 const fs = require('fs');
@@ -19,6 +20,7 @@ const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
+const IDRIVE_APP_IDS = ['robertn_waze_cluster', 'waze-on-cluster'];
 
 function sha256File(filePath) {
     return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
@@ -29,13 +31,53 @@ function fill(tpl, vars) {
 }
 
 function parseArgs(argv) {
-    const opts = { outDir: path.join(ROOT, 'dist'), baseUrl: '', author: 'chyiz' };
+    const opts = {
+        outDir: path.join(ROOT, 'dist'),
+        baseUrl: '',
+        author: 'chyiz',
+        only: null,
+        mergeCatalog: '',
+    };
+    const onlyItems = [];
     for (let i = 2; i < argv.length; i++) {
         if (argv[i] === '--out' && argv[i + 1]) opts.outDir = path.resolve(argv[++i]);
         else if (argv[i] === '--base-url' && argv[i + 1]) opts.baseUrl = argv[++i].replace(/\/+$/, '');
         else if (argv[i] === '--author' && argv[i + 1]) opts.author = argv[++i];
+        else if (argv[i] === '--only' && argv[i + 1]) {
+            for (const part of argv[++i].split(',')) {
+                const trimmed = part.trim();
+                if (trimmed) onlyItems.push(trimmed);
+            }
+        } else if (argv[i] === '--merge-catalog' && argv[i + 1]) {
+            opts.mergeCatalog = path.resolve(argv[++i]);
+        } else {
+            throw new Error(`Unknown or incomplete argument: ${argv[i]}`);
+        }
+    }
+    if (argv.includes('--only')) {
+        if (onlyItems.length === 0) {
+            throw new Error('--only requires at least one component id');
+        }
+        opts.only = new Set(onlyItems);
     }
     return opts;
+}
+
+function loadExistingCatalog(catalogPath) {
+    if (!fs.existsSync(catalogPath)) {
+        throw new Error(`--merge-catalog file not found: ${catalogPath}`);
+    }
+    const doc = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
+    if (doc.schema !== 2 || !Array.isArray(doc.components)) {
+        throw new Error(`--merge-catalog ${catalogPath} must have schema: 2 and components[]`);
+    }
+    const byId = new Map();
+    for (const entry of doc.components) {
+        if (entry && typeof entry.id === 'string') {
+            byId.set(entry.id, entry);
+        }
+    }
+    return { doc, byId };
 }
 
 function verifyPackage(tgzPath, expectedId, expectedVersion) {
@@ -89,6 +131,24 @@ function main() {
         throw new Error('mgu-repo.json must have schema: 1 and components[]');
     }
 
+    const idriveDir = path.join(ROOT, 'idrive-apps');
+    const idriveReleaseScript = path.join(idriveDir, 'release', 'release.js');
+    const hasIdriveApps = fs.existsSync(idriveReleaseScript);
+
+    const validTargets = new Set(repoDoc.components.map((rc) => rc.id));
+    if (hasIdriveApps) {
+        validTargets.add('idrive-apps');
+        for (const id of IDRIVE_APP_IDS) validTargets.add(id);
+    }
+    if (opts.only) {
+        const unknown = [...opts.only].filter((t) => !validTargets.has(t));
+        if (unknown.length > 0) {
+            throw new Error(`Unknown --only target(s): ${unknown.join(', ')} (valid: ${[...validTargets].join(', ')})`);
+        }
+    }
+
+    const existing = opts.mergeCatalog ? loadExistingCatalog(opts.mergeCatalog) : null;
+
     fs.rmSync(opts.outDir, { recursive: true, force: true });
     fs.mkdirSync(opts.outDir, { recursive: true });
 
@@ -100,19 +160,35 @@ function main() {
     }
 
     const catalogComponents = [];
-    const storeApps = {};
+    let builtCount = 0;
+    let carriedCount = 0;
 
     for (const rc of repoDoc.components) {
         if (rc.kind !== 'app') {
             throw new Error(`Unsupported component kind in build_catalog.js: ${rc.kind}`);
         }
+        const id = rc.id;
+        const explicitlySelected = !opts.only || opts.only.has(id);
+        const missingFromMerge = Boolean(existing && !existing.byId.has(id));
+        if (!explicitlySelected && !missingFromMerge) {
+            if (existing) {
+                const prevEntry = existing.byId.get(id);
+                catalogComponents.push(prevEntry);
+                carriedCount++;
+                console.log(`Carried over ${id}@${prevEntry.version} from existing catalog`);
+            }
+            continue;
+        }
+        if (!explicitlySelected && missingFromMerge) {
+            console.log(`Component ${id} missing from --merge-catalog; building it`);
+        }
+
         const compDir = path.join(ROOT, rc.path);
         const manifestFile = path.join(compDir, rc.manifest || 'app.json');
         if (!fs.existsSync(manifestFile)) {
             throw new Error(`Missing manifest ${manifestFile} (did you run 'git submodule update --init --recursive'?)`);
         }
         const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
-        const id = rc.id;
         const version = manifest.version;
         const vars = { id, version, dir: rc.path };
 
@@ -188,86 +264,92 @@ function main() {
             entry.iconSha256 = iconSha256;
         }
         catalogComponents.push(entry);
+        builtCount++;
+    }
 
-        storeApps[id] = {
-            title,
-            description,
-            author: opts.author,
-        };
-        if (iconName) {
-            storeApps[id].icon = iconName;
-            storeApps[id].iconSha256 = iconSha256;
+    if (hasIdriveApps) {
+        const idriveSelected = !opts.only || opts.only.has('idrive-apps') || IDRIVE_APP_IDS.some((id) => opts.only.has(id));
+        const idriveMissingFromMerge = Boolean(existing && IDRIVE_APP_IDS.some((id) => !existing.byId.has(id)));
+        if (idriveSelected || idriveMissingFromMerge) {
+            if (!idriveSelected && idriveMissingFromMerge) {
+                console.log('idrive-apps component(s) missing from --merge-catalog; building idrive-apps');
+            }
+            /* idrive-apps keeps upstream PR-ready versions (unchanged from base,
+             * CHANGELOG under ## Unreleased, and "requires": "next"). Clone into a
+             * temporary repo and run upstream's own `release.js stamp` there so the
+             * submodule stays clean while catalog-develop gets stamped semver
+             * versions and resolved requires. */
+            const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mgu-idrive-stamp-'));
+            const tmpRepo = path.join(tmpRoot, 'repo');
+            try {
+                execFileSync('git', ['clone', '--no-hardlinks', idriveDir, tmpRepo], { stdio: 'inherit' });
+                execFileSync('git', ['-C', tmpRepo, 'fetch', '--tags', idriveDir], { stdio: 'inherit' });
+                execFileSync('git', ['-C', tmpRepo, 'config', 'user.name', 'github-actions[bot]'], { stdio: 'ignore' });
+                execFileSync('git', ['-C', tmpRepo, 'config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com'], { stdio: 'ignore' });
+                execFileSync(process.execPath, ['release/release.js', 'stamp', 'waze-on-cluster', 'robertn_waze_cluster'], {
+                    cwd: tmpRepo,
+                    env: Object.assign({}, process.env, { MGU_RELEASE_LABELS: 'off' }),
+                    stdio: 'inherit',
+                });
+                execFileSync(process.execPath, ['release/release.js', 'build', 'waze-on-cluster', 'robertn_waze_cluster'], {
+                    cwd: tmpRepo,
+                    stdio: 'inherit',
+                });
+                const idriveOut = path.join(tmpRepo, 'release', 'out');
+                const idriveCatalog = JSON.parse(fs.readFileSync(path.join(idriveOut, 'catalog.json'), 'utf8'));
+                for (const entry of idriveCatalog.components || []) {
+                    const unresolved = Object.keys(entry.requires || {}).filter((k) => entry.requires[k] === 'next');
+                    if (unresolved.length > 0) {
+                        throw new Error(`${entry.id}@${entry.version} still has unresolved "next" requires: ${unresolved.join(', ')}`);
+                    }
+                    const artifactName = entry.artifact.name;
+                    const srcTgz = path.join(idriveOut, artifactName);
+                    const destTgz = path.join(opts.outDir, artifactName);
+                    fs.copyFileSync(srcTgz, destTgz);
+
+                    if (entry.icon) {
+                        const srcIcon = path.join(idriveOut, entry.icon);
+                        if (fs.existsSync(srcIcon)) {
+                            fs.copyFileSync(srcIcon, path.join(opts.outDir, entry.icon));
+                        }
+                    }
+
+                    const merged = Object.assign({}, entry, {
+                        author: opts.author,
+                        artifact: Object.assign({}, entry.artifact, {
+                            url: opts.baseUrl ? `${opts.baseUrl}/${artifactName}` : artifactName,
+                        }),
+                    });
+                    catalogComponents.push(merged);
+                    builtCount++;
+                }
+            } finally {
+                fs.rmSync(tmpRoot, { recursive: true, force: true });
+            }
+        } else if (existing) {
+            for (const id of IDRIVE_APP_IDS) {
+                const prevEntry = existing.byId.get(id);
+                catalogComponents.push(prevEntry);
+                carriedCount++;
+                console.log(`Carried over ${id}@${prevEntry.version} from existing catalog`);
+            }
         }
     }
 
-    const idriveDir = path.join(ROOT, 'idrive-apps');
-    const idriveReleaseScript = path.join(idriveDir, 'release', 'release.js');
-    if (fs.existsSync(idriveReleaseScript)) {
-        /* idrive-apps keeps upstream PR-ready versions (unchanged from base,
-         * CHANGELOG under ## Unreleased, and "requires": "next"). Clone into a
-         * temporary repo and run upstream's own `release.js stamp` there so the
-         * submodule stays clean while catalog-develop gets stamped semver
-         * versions and resolved requires. */
-        const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mgu-idrive-stamp-'));
-        const tmpRepo = path.join(tmpRoot, 'repo');
-        try {
-            execFileSync('git', ['clone', '--no-hardlinks', idriveDir, tmpRepo], { stdio: 'inherit' });
-            execFileSync('git', ['-C', tmpRepo, 'fetch', '--tags', idriveDir], { stdio: 'inherit' });
-            execFileSync('git', ['-C', tmpRepo, 'config', 'user.name', 'github-actions[bot]'], { stdio: 'ignore' });
-            execFileSync('git', ['-C', tmpRepo, 'config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com'], { stdio: 'ignore' });
-            execFileSync(process.execPath, ['release/release.js', 'stamp', 'waze-on-cluster', 'robertn_waze_cluster'], {
-                cwd: tmpRepo,
-                env: Object.assign({}, process.env, { MGU_RELEASE_LABELS: 'off' }),
-                stdio: 'inherit',
-            });
-            execFileSync(process.execPath, ['release/release.js', 'build', 'waze-on-cluster', 'robertn_waze_cluster'], {
-                cwd: tmpRepo,
-                stdio: 'inherit',
-            });
-            const idriveOut = path.join(tmpRepo, 'release', 'out');
-            const idriveCatalog = JSON.parse(fs.readFileSync(path.join(idriveOut, 'catalog.json'), 'utf8'));
-            for (const entry of idriveCatalog.components || []) {
-                const unresolved = Object.keys(entry.requires || {}).filter((k) => entry.requires[k] === 'next');
-                if (unresolved.length > 0) {
-                    throw new Error(`${entry.id}@${entry.version} still has unresolved "next" requires: ${unresolved.join(', ')}`);
-                }
-                const artifactName = entry.artifact.name;
-                const srcTgz = path.join(idriveOut, artifactName);
-                const destTgz = path.join(opts.outDir, artifactName);
-                fs.copyFileSync(srcTgz, destTgz);
-
-                if (entry.icon) {
-                    const srcIcon = path.join(idriveOut, entry.icon);
-                    if (fs.existsSync(srcIcon)) {
-                        fs.copyFileSync(srcIcon, path.join(opts.outDir, entry.icon));
-                    }
-                }
-
-                const merged = Object.assign({}, entry, {
-                    author: opts.author,
-                    artifact: Object.assign({}, entry.artifact, {
-                        url: opts.baseUrl ? `${opts.baseUrl}/${artifactName}` : artifactName,
-                    }),
-                });
-                catalogComponents.push(merged);
-
-                if (merged.kind === 'app') {
-                    storeApps[merged.id] = {
-                        title: merged.title,
-                        description: merged.description,
-                        author: opts.author,
-                    };
-                    if (merged.icon) {
-                        storeApps[merged.id].icon = merged.icon;
-                        storeApps[merged.id].iconSha256 = merged.iconSha256;
-                    }
-                    if (merged.texts) {
-                        storeApps[merged.id].texts = merged.texts;
-                    }
-                }
-            }
-        } finally {
-            fs.rmSync(tmpRoot, { recursive: true, force: true });
+    const storeApps = {};
+    for (const entry of catalogComponents) {
+        if (entry.kind !== 'app') continue;
+        storeApps[entry.id] = {
+            title: entry.title,
+            description: entry.description,
+            author: entry.author,
+        };
+        if (entry.icon) {
+            storeApps[entry.id].icon = entry.icon;
+            storeApps[entry.id].iconSha256 = entry.iconSha256;
+        }
+        if (entry.texts) {
+            storeApps[entry.id].texts = entry.texts;
         }
     }
 
@@ -279,7 +361,9 @@ function main() {
     fs.writeFileSync(path.join(opts.outDir, 'catalog.json'), JSON.stringify(catalog, null, 2) + '\n');
     fs.writeFileSync(path.join(opts.outDir, 'mgu-store.json'), JSON.stringify({ apps: storeApps }, null, 2) + '\n');
 
-    console.log(`Built MGU Store catalog (${catalogComponents.length} component(s)) in ${path.relative(ROOT, opts.outDir) || '.'}`);
+    console.log(
+        `Built MGU Store catalog (${catalogComponents.length} component(s): ${builtCount} built, ${carriedCount} carried over) in ${path.relative(ROOT, opts.outDir) || '.'}`
+    );
 }
 
 main();
