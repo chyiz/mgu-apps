@@ -5,16 +5,121 @@ on:
     branches: [main, develop]
   pull_request:
 
+concurrency:
+  group: validate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
 jobs:
-  test:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      cluster_metrics: ${{ steps.paths.outputs.cluster_metrics }}
+      hybrid_capture: ${{ steps.paths.outputs.hybrid_capture }}
+      idrive_apps: ${{ steps.paths.outputs.idrive_apps }}
+      release_tools: ${{ steps.paths.outputs.release_tools }}
+      all: ${{ steps.paths.outputs.all }}
+    steps:
+      - name: Detect changed app submodules & shared files
+        id: paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          tree=$(gh api "repos/$REPO/git/trees/$SHA" --jq '.tree[].path')
+          has_cm=false; has_hc=false; has_ia=false
+          if grep -qx 'idrive7-cluster-plus' <<< "$tree"; then has_cm=true; fi
+          if grep -qx 'idrive7-hybrid-capture' <<< "$tree"; then has_hc=true; fi
+          if grep -qx 'idrive-apps' <<< "$tree"; then has_ia=true; fi
+
+          cm=false; hc=false; ia=false; release_tools=false; all=false
+          files=""
+
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR" ]; then
+            if ! files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)'); then
+              all=true
+            fi
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+              all=true
+            elif cmp_json=$(gh api "repos/$REPO/compare/${BEFORE}...${SHA}" 2>/dev/null); then
+              file_count=$(jq '.files | length' <<< "$cmp_json")
+              if [ "$file_count" -ge 300 ]; then
+                all=true
+              else
+                files=$(jq -r '.files[] | .filename, (.previous_filename // empty)' <<< "$cmp_json")
+              fi
+            else
+              all=true
+            fi
+          else
+            all=true
+          fi
+
+          if [ "$all" != "true" ] && [ -n "$files" ]; then
+            while IFS= read -r f; do
+              [ -z "$f" ] && continue
+              case "$f" in
+                README.md|LICENSE|.gitignore|docs/*) ;;
+                idrive7-cluster-plus|idrive7-cluster-plus/*) cm=true ;;
+                idrive7-hybrid-capture|idrive7-hybrid-capture/*) hc=true ;;
+                idrive-apps|idrive-apps/*) ia=true ;;
+                release/test_*.js) release_tools=true ;;
+                release/*|mgu-repo.json|.gitmodules|.github/workflows/*)
+                  release_tools=true
+                  all=true
+                  ;;
+                *)
+                  release_tools=true
+                  all=true
+                  ;;
+              esac
+            done <<< "$files"
+          fi
+
+          if [ "$all" = "true" ]; then
+            cm=$has_cm
+            hc=$has_hc
+            ia=$has_ia
+            release_tools=true
+          else
+            if [ "$has_cm" != "true" ]; then cm=false; fi
+            if [ "$has_hc" != "true" ]; then hc=false; fi
+            if [ "$has_ia" != "true" ]; then ia=false; fi
+          fi
+
+          {
+            echo "cluster_metrics=$cm"
+            echo "hybrid_capture=$hc"
+            echo "idrive_apps=$ia"
+            echo "release_tools=$release_tools"
+            echo "all=$all"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  cluster-metrics:
+    needs: changes
+    if: needs.changes.outputs.cluster_metrics == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout with nested app submodules
+      - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
-      - name: Setup Node.js & Python
+      - name: Initialize idrive7-cluster-plus submodule
+        run: git submodule update --init --recursive --depth 1 idrive7-cluster-plus
+
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -26,6 +131,25 @@ jobs:
           node test/run_tests.js
           rm -rf dist oap-sdk
 
+      - name: Build & verify cluster_metrics MGU Store package
+        run: node release/build_catalog.js --only cluster_metrics
+
+  hybrid-capture:
+    needs: changes
+    if: needs.changes.outputs.hybrid_capture == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize idrive7-hybrid-capture submodule
+        run: git submodule update --init --recursive --depth 1 idrive7-hybrid-capture
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
       - name: Run idrive7-hybrid-capture test suite
         working-directory: idrive7-hybrid-capture
         run: |
@@ -33,11 +157,64 @@ jobs:
           node test/run_tests.js
           rm -rf dist oap-sdk
 
-      - name: Fetch idrive-apps tags & verify upstream PR version rules
-        if: hashFiles('idrive-apps/release/release.js') != ''
+      - name: Build & verify hybrid_capture MGU Store package
+        run: node release/build_catalog.js --only hybrid_capture
+
+  idrive-apps:
+    needs: changes
+    if: needs.changes.outputs.idrive_apps == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize idrive-apps submodule
+        run: git submodule update --init --depth 1 idrive-apps
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Fetch idrive-apps history & verify upstream PR version rules
         run: |
           git -C idrive-apps fetch --unshallow --tags 2>/dev/null || git -C idrive-apps fetch --tags
           node idrive-apps/release/release.js versions waze-on-cluster@0.13.0
 
-      - name: Build & verify MGU Store catalog (no bundled oap-sdk)
-        run: node release/build_catalog.js
+      - name: Build & verify idrive-apps MGU Store packages
+        run: node release/build_catalog.js --only idrive-apps
+
+  release-tools:
+    needs: changes
+    if: needs.changes.outputs.release_tools == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout with nested app submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run catalog builder tests
+        run: node release/test_build_catalog.js
+
+  ci:
+    needs: [changes, cluster-metrics, hybrid-capture, idrive-apps, release-tools]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all required checks succeeded or were skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for r in $RESULTS; do
+            case "$r" in
+              success|skipped) ;;
+              *) exit 1 ;;
+            esac
+          done
