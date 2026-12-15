@@ -124,6 +124,42 @@ function verifyPackage(tgzPath, expectedId, expectedVersion) {
     }
 }
 
+function verifyToolPackage(tgzPath, expectedId, expectedVersion) {
+    const stat = fs.statSync(tgzPath);
+    if (stat.size > 32 * 1024 * 1024) {
+        throw new Error(`${path.basename(tgzPath)} exceeds MGU Store 32 MiB limit (${stat.size} bytes)`);
+    }
+    const listing = execFileSync('tar', ['-tzf', tgzPath], { encoding: 'utf8' });
+    const lines = listing.split(/\r?\n/).filter(Boolean);
+    if (!lines.includes('component.json')) {
+        throw new Error(`${path.basename(tgzPath)} is missing component.json at root`);
+    }
+    const compRaw = execFileSync('tar', ['-xOzf', tgzPath, 'component.json'], { encoding: 'utf8' });
+    const comp = JSON.parse(compRaw);
+    if (comp.id !== expectedId) {
+        throw new Error(`${path.basename(tgzPath)} component.json id=${JSON.stringify(comp.id)} !== ${expectedId}`);
+    }
+    if (comp.version !== expectedVersion) {
+        throw new Error(`${path.basename(tgzPath)} component.json version=${JSON.stringify(comp.version)} !== ${expectedVersion}`);
+    }
+    if (comp.kind !== 'tool') {
+        throw new Error(`${path.basename(tgzPath)} component.json kind=${JSON.stringify(comp.kind)} !== "tool"`);
+    }
+    for (const f of comp.files || []) {
+        if (!/^[0-9a-f]{64}$/.test(f.sha256 || '')) {
+            throw new Error(`${path.basename(tgzPath)} missing sha256 for files/${f.path}`);
+        }
+        if (!lines.includes(`files/${f.path}`)) {
+            throw new Error(`${path.basename(tgzPath)} missing files/${f.path}`);
+        }
+    }
+    for (const u of comp.units || []) {
+        if (!lines.includes(`units/${u.name}`)) {
+            throw new Error(`${path.basename(tgzPath)} missing units/${u.name}`);
+        }
+    }
+}
+
 function main() {
     const opts = parseArgs(process.argv);
     const repoDoc = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
@@ -164,7 +200,7 @@ function main() {
     let carriedCount = 0;
 
     for (const rc of repoDoc.components) {
-        if (rc.kind !== 'app') {
+        if (rc.kind !== 'app' && rc.kind !== 'tool') {
             throw new Error(`Unsupported component kind in build_catalog.js: ${rc.kind}`);
         }
         const id = rc.id;
@@ -184,13 +220,63 @@ function main() {
         }
 
         const compDir = path.join(ROOT, rc.path);
-        const manifestFile = path.join(compDir, rc.manifest || 'app.json');
+        const defaultManifest = rc.kind === 'tool' ? 'component.json' : 'app.json';
+        const manifestFile = path.join(compDir, rc.manifest || defaultManifest);
         if (!fs.existsSync(manifestFile)) {
             throw new Error(`Missing manifest ${manifestFile} (did you run 'git submodule update --init --recursive'?)`);
         }
         const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
         const version = manifest.version;
         const vars = { id, version, dir: rc.path };
+
+        if (rc.kind === 'tool') {
+            if (!rc.build || !rc.build.node) {
+                throw new Error(`${id}: expected build.node in mgu-repo.json for tool component`);
+            }
+            const nodeScript = path.join(ROOT, rc.build.node);
+            const nodeArgs = [nodeScript].concat((rc.build.args || []).map((a) => fill(a, vars)));
+            execFileSync(process.execPath, nodeArgs, { cwd: ROOT, stdio: 'inherit' });
+
+            const builtTgz = path.join(ROOT, fill(rc.build.output, vars));
+            if (!fs.existsSync(builtTgz)) {
+                throw new Error(`${id}: expected tool build output at ${builtTgz}`);
+            }
+            verifyToolPackage(builtTgz, id, version);
+
+            const artifactName = `${id}@${version}.tgz`;
+            const destTgz = path.join(opts.outDir, artifactName);
+            fs.copyFileSync(builtTgz, destTgz);
+
+            // Clean nested submodule dist/ and daemon/build/ so submodules stay clean
+            fs.rmSync(path.dirname(builtTgz), { recursive: true, force: true });
+            const daemonBuildDir = path.join(compDir, 'build');
+            if (fs.existsSync(daemonBuildDir)) {
+                fs.rmSync(daemonBuildDir, { recursive: true, force: true });
+            }
+
+            const size = fs.statSync(destTgz).size;
+            const sha256 = sha256File(destTgz);
+            const artifactUrl = opts.baseUrl ? `${opts.baseUrl}/${artifactName}` : artifactName;
+            const entry = {
+                id,
+                kind: 'tool',
+                title: rc.title || manifest.title || id,
+                description: rc.description || manifest.description || '',
+                author: opts.author,
+                version,
+                artifact: { name: artifactName, size, sha256, url: artifactUrl },
+                optional: rc.optional !== undefined ? Boolean(rc.optional) : Boolean(manifest.optional),
+                uninstallable: rc.uninstallable !== undefined ? Boolean(rc.uninstallable) : (manifest.uninstallable !== false),
+                mguHmi: rc.mguHmi || manifest.mguHmi || ['ID7', 'ID8'],
+            };
+            const provides = rc.mguProvides || manifest.mguProvides;
+            if (provides) entry.mguProvides = provides;
+            const requires = rc.requires || manifest.requires;
+            if (requires && Object.keys(requires).length > 0) entry.requires = requires;
+            catalogComponents.push(entry);
+            builtCount++;
+            continue;
+        }
 
         if (!rc.build || !rc.build.python) {
             throw new Error(`${id}: expected build.python in mgu-repo.json`);
