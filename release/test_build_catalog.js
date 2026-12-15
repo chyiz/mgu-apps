@@ -232,7 +232,7 @@ if (hasLocalSend) {
         assert.strictEqual(tool.mguProvides, 'localsend');
         assert.strictEqual(tool.optional, true);
         assert.strictEqual(app.kind, 'app');
-        assert.deepStrictEqual(app.requires, { 'mgu-localsend': '0.1.0' });
+        assert.deepStrictEqual(app.requires, { 'mgu-localsend': tool.version });
 
         const store = JSON.parse(fs.readFileSync(path.join(outDir, 'mgu-store.json'), 'utf8'));
         assert.deepStrictEqual(Object.keys(store.apps), ['localsend']);

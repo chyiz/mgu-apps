@@ -185,7 +185,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version-file: mgu-localsend/daemon/go.mod
 
       - name: Run mgu-localsend Go & JS test suites
         working-directory: mgu-localsend
@@ -238,7 +238,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version-file: mgu-localsend/daemon/go.mod
 
       - name: Run catalog builder tests
         run: node release/test_build_catalog.js
