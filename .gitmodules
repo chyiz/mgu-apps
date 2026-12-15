@@ -8,6 +8,3 @@
 	path = idrive-apps
 	url = https://github.com/chyiz/idrive-apps.git
 	branch = operation-mode
-[submodule "mgu-localsend"]
-	path = mgu-localsend
-	url = /Users/chyiz/workspace/bmw-ssh-root/mgu-localsend
