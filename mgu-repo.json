@@ -33,6 +33,38 @@
         "sdk": "idrive7-hybrid-capture/oap-sdk",
         "output": "idrive7-hybrid-capture/dist/{id}@{version}.tgz"
       }
+    },
+    {
+      "id": "mgu-localsend",
+      "kind": "tool",
+      "path": "mgu-localsend/daemon",
+      "manifest": "component.json",
+      "mguHmi": ["ID7", "ID8"],
+      "mguProvides": "localsend",
+      "optional": true,
+      "uninstallable": true,
+      "build": {
+        "node": "mgu-localsend/scripts/pack_tool.js",
+        "output": "mgu-localsend/dist/{id}@{version}.tgz"
+      }
+    },
+    {
+      "id": "localsend",
+      "kind": "app",
+      "path": "mgu-localsend/apps/localsend",
+      "manifest": "app.json",
+      "icon": "icon.png",
+      "mguHmi": ["ID7"],
+      "requires": {
+        "mgu-localsend": "0.1.0"
+      },
+      "uninstallable": true,
+      "build": {
+        "python": "mgu-localsend/vendor/cauliflowermossgrape-idrive7-apps/kit/tools/build.py",
+        "args": ["{id}"],
+        "sdk": "mgu-localsend/oap-sdk",
+        "output": "mgu-localsend/dist/{id}@{version}.tgz"
+      }
     }
   ]
 }

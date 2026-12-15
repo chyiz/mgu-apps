@@ -26,6 +26,7 @@ jobs:
     outputs:
       cluster_metrics: ${{ steps.paths.outputs.cluster_metrics }}
       hybrid_capture: ${{ steps.paths.outputs.hybrid_capture }}
+      mgu_localsend: ${{ steps.paths.outputs.mgu_localsend }}
       idrive_apps: ${{ steps.paths.outputs.idrive_apps }}
       idrive_apps_test: ${{ steps.paths.outputs.idrive_apps_test }}
       all: ${{ steps.paths.outputs.all }}
@@ -45,12 +46,13 @@ jobs:
           set -euo pipefail
 
           tree=$(gh api "repos/$REPO/git/trees/$SHA" --jq '.tree[].path')
-          has_cm=false; has_hc=false; has_ia=false
+          has_cm=false; has_hc=false; has_ls=false; has_ia=false
           if grep -qx 'idrive7-cluster-plus' <<< "$tree"; then has_cm=true; fi
           if grep -qx 'idrive7-hybrid-capture' <<< "$tree"; then has_hc=true; fi
+          if grep -qx 'mgu-localsend' <<< "$tree"; then has_ls=true; fi
           if grep -qx 'idrive-apps' <<< "$tree"; then has_ia=true; fi
 
-          cm=false; hc=false; ia=false; ia_test=false; all=false; all_tests=false
+          cm=false; hc=false; ls=false; ia=false; ia_test=false; all=false; all_tests=false
           files=""
 
           if [ "$EVENT_NAME" = "workflow_dispatch" ] || [[ "$REF" == refs/tags/* ]]; then
@@ -84,6 +86,7 @@ jobs:
                 README.md|LICENSE|.gitignore|docs/*|.github/workflows/test.yml|release/test_*.js) ;;
                 idrive7-cluster-plus|idrive7-cluster-plus/*) cm=true ;;
                 idrive7-hybrid-capture|idrive7-hybrid-capture/*) hc=true ;;
+                mgu-localsend|mgu-localsend/*) ls=true ;;
                 idrive-apps|idrive-apps/*) ia=true; ia_test=true ;;
                 .github/workflows/release.yml) all=true; all_tests=true ;;
                 release/*|mgu-repo.json|.gitmodules) all=true ;;
@@ -95,10 +98,12 @@ jobs:
           if [ "$all" = "true" ]; then
             cm=$has_cm
             hc=$has_hc
+            ls=$has_ls
             ia=$has_ia
           else
             if [ "$has_cm" != "true" ]; then cm=false; fi
             if [ "$has_hc" != "true" ]; then hc=false; fi
+            if [ "$has_ls" != "true" ]; then ls=false; fi
             if [ "$has_ia" != "true" ]; then ia=false; fi
           fi
 
@@ -112,17 +117,19 @@ jobs:
           if [ "$all" != "true" ]; then
             if [ "$cm" = "true" ]; then only="${only:+$only,}cluster_metrics"; fi
             if [ "$hc" = "true" ]; then only="${only:+$only,}hybrid_capture"; fi
+            if [ "$ls" = "true" ]; then only="${only:+$only,}mgu-localsend,localsend"; fi
             if [ "$ia" = "true" ]; then only="${only:+$only,}idrive-apps"; fi
           fi
 
           any_app=false
-          if [ "$cm" = "true" ] || [ "$hc" = "true" ] || [ "$ia" = "true" ] || [ "$all" = "true" ]; then
+          if [ "$cm" = "true" ] || [ "$hc" = "true" ] || [ "$ls" = "true" ] || [ "$ia" = "true" ] || [ "$all" = "true" ]; then
             any_app=true
           fi
 
           {
             echo "cluster_metrics=$cm"
             echo "hybrid_capture=$hc"
+            echo "mgu_localsend=$ls"
             echo "idrive_apps=$ia"
             echo "idrive_apps_test=$ia_test"
             echo "all=$all"
@@ -191,6 +198,11 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
 
       - name: Determine release channel & tag
         id: meta

@@ -14,6 +14,7 @@ const ROOT = path.resolve(__dirname, '..');
 const SCRIPT = path.join(__dirname, 'build_catalog.js');
 const repoDoc = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
 const hasHybrid = repoDoc.components.some((c) => c.id === 'hybrid_capture');
+const hasLocalSend = repoDoc.components.some((c) => c.id === 'mgu-localsend') && repoDoc.components.some((c) => c.id === 'localsend');
 const hasIdrive = fs.existsSync(path.join(ROOT, 'idrive-apps', 'release', 'release.js'));
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mgu-build-catalog-test-'));
@@ -85,6 +86,37 @@ test('--only cluster_metrics --merge-catalog carries over untouched entries bit-
             iconSha256: 'keep-hybrid-icon-sha',
         });
     }
+    if (hasLocalSend) {
+        prevComponents.push(
+            {
+                id: 'mgu-localsend',
+                kind: 'tool',
+                title: 'LocalSend Service',
+                description: 'Keep localsend tool',
+                author: 'chyiz',
+                version: '0.1.0',
+                artifact: { name: 'mgu-localsend@0.1.0.tgz', size: 3333, sha256: 'keep-ls-tool-sha', url: 'https://keep/ls-tool.tgz' },
+                optional: true,
+                uninstallable: true,
+                mguHmi: ['ID7', 'ID8'],
+                mguProvides: 'localsend',
+            },
+            {
+                id: 'localsend',
+                kind: 'app',
+                title: 'LocalSend',
+                description: 'Keep localsend app',
+                author: 'chyiz',
+                version: '0.1.0',
+                artifact: { name: 'localsend@0.1.0.tgz', size: 2222, sha256: 'keep-ls-app-sha', url: 'https://keep/ls-app.tgz' },
+                requires: { 'mgu-localsend': '0.1.0' },
+                uninstallable: true,
+                mguHmi: ['ID7'],
+                icon: 'localsend.png',
+                iconSha256: 'keep-ls-icon-sha',
+            }
+        );
+    }
     if (hasIdrive) {
         prevComponents.push(
             {
@@ -139,6 +171,12 @@ test('--only cluster_metrics --merge-catalog carries over untouched entries bit-
         assert.deepStrictEqual(byId.get('hybrid_capture'), prevComponents.find((c) => c.id === 'hybrid_capture'));
         assert.strictEqual(store.apps.hybrid_capture.iconSha256, 'keep-hybrid-icon-sha');
     }
+    if (hasLocalSend) {
+        assert.deepStrictEqual(byId.get('mgu-localsend'), prevComponents.find((c) => c.id === 'mgu-localsend'));
+        assert.deepStrictEqual(byId.get('localsend'), prevComponents.find((c) => c.id === 'localsend'));
+        assert.strictEqual(store.apps['mgu-localsend'], undefined, 'tool entries must not appear in mgu-store.json apps');
+        assert.strictEqual(store.apps.localsend.iconSha256, 'keep-ls-icon-sha');
+    }
     if (hasIdrive) {
         assert.deepStrictEqual(byId.get('robertn_waze_cluster'), prevComponents.find((c) => c.id === 'robertn_waze_cluster'));
         assert.deepStrictEqual(byId.get('waze-on-cluster'), prevComponents.find((c) => c.id === 'waze-on-cluster'));
@@ -151,6 +189,12 @@ if (hasHybrid) {
     test('component missing from --merge-catalog is built automatically', () => {
         const prevPath = path.join(tmpRoot, 'prev-missing-hybrid.json');
         const prevComponents = [];
+        if (hasLocalSend) {
+            prevComponents.push(
+                { id: 'mgu-localsend', kind: 'tool', title: 'LocalSend Service', description: 'd', author: 'chyiz', version: '0.1.0', artifact: { name: 'ls-tool.tgz', size: 1, sha256: 's', url: 'u' } },
+                { id: 'localsend', kind: 'app', title: 'LocalSend', description: 'd', author: 'chyiz', version: '0.1.0', artifact: { name: 'ls-app.tgz', size: 1, sha256: 's', url: 'u' } }
+            );
+        }
         if (hasIdrive) {
             prevComponents.push(
                 { id: 'robertn_waze_cluster', kind: 'app', title: 'Maps', description: 'd', author: 'chyiz', version: '0.6.13', artifact: { name: 'a.tgz', size: 1, sha256: 's', url: 'u' } },
@@ -166,6 +210,32 @@ if (hasHybrid) {
         const files = fs.readdirSync(outDir);
         assert(files.some((f) => /^cluster_metrics@.*\.tgz$/.test(f)));
         assert(files.some((f) => /^hybrid_capture@.*\.tgz$/.test(f)), `expected missing hybrid_capture to be built: ${files}`);
+    });
+}
+
+if (hasLocalSend) {
+    test('--only mgu-localsend,localsend builds tool + app and keeps submodule clean', () => {
+        const outDir = path.join(tmpRoot, 'only-ls');
+        const res = runBuild(['--out', outDir, '--only', 'mgu-localsend,localsend', '--base-url', 'https://example.test/dev']);
+        assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+
+        const files = fs.readdirSync(outDir).sort();
+        assert(files.some((f) => /^mgu-localsend@.*\.tgz$/.test(f)), `expected mgu-localsend tgz in ${files}`);
+        assert(files.some((f) => /^localsend@.*\.tgz$/.test(f)), `expected localsend tgz in ${files}`);
+        assert(files.includes('localsend.png'), `expected localsend.png in ${files}`);
+
+        const cat = JSON.parse(fs.readFileSync(path.join(outDir, 'catalog.json'), 'utf8'));
+        assert.deepStrictEqual(cat.components.map((c) => c.id), ['mgu-localsend', 'localsend']);
+        const tool = cat.components[0];
+        const app = cat.components[1];
+        assert.strictEqual(tool.kind, 'tool');
+        assert.strictEqual(tool.mguProvides, 'localsend');
+        assert.strictEqual(tool.optional, true);
+        assert.strictEqual(app.kind, 'app');
+        assert.deepStrictEqual(app.requires, { 'mgu-localsend': '0.1.0' });
+
+        const store = JSON.parse(fs.readFileSync(path.join(outDir, 'mgu-store.json'), 'utf8'));
+        assert.deepStrictEqual(Object.keys(store.apps), ['localsend']);
     });
 }
 
@@ -185,6 +255,6 @@ test('rejects missing --merge-catalog path', () => {
 
 // Verify submodules remain clean after builds
 const gitStatus = execFileSync('git', ['status', '--porcelain'], { cwd: ROOT, encoding: 'utf8' });
-assert(!gitStatus.includes('m idrive7-'), `submodules left dirty:\n${gitStatus}`);
+assert(!gitStatus.includes('m idrive7-') && !gitStatus.includes('m mgu-localsend'), `submodules left dirty:\n${gitStatus}`);
 
 console.log(`${passed}/${passed} passed`);

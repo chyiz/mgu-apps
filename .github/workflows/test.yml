@@ -21,6 +21,7 @@ jobs:
     outputs:
       cluster_metrics: ${{ steps.paths.outputs.cluster_metrics }}
       hybrid_capture: ${{ steps.paths.outputs.hybrid_capture }}
+      mgu_localsend: ${{ steps.paths.outputs.mgu_localsend }}
       idrive_apps: ${{ steps.paths.outputs.idrive_apps }}
       release_tools: ${{ steps.paths.outputs.release_tools }}
       all: ${{ steps.paths.outputs.all }}
@@ -39,12 +40,13 @@ jobs:
           set -euo pipefail
 
           tree=$(gh api "repos/$REPO/git/trees/$SHA" --jq '.tree[].path')
-          has_cm=false; has_hc=false; has_ia=false
+          has_cm=false; has_hc=false; has_ls=false; has_ia=false
           if grep -qx 'idrive7-cluster-plus' <<< "$tree"; then has_cm=true; fi
           if grep -qx 'idrive7-hybrid-capture' <<< "$tree"; then has_hc=true; fi
+          if grep -qx 'mgu-localsend' <<< "$tree"; then has_ls=true; fi
           if grep -qx 'idrive-apps' <<< "$tree"; then has_ia=true; fi
 
-          cm=false; hc=false; ia=false; release_tools=false; all=false
+          cm=false; hc=false; ls=false; ia=false; release_tools=false; all=false
           files=""
 
           if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR" ]; then
@@ -75,6 +77,7 @@ jobs:
                 README.md|LICENSE|.gitignore|docs/*) ;;
                 idrive7-cluster-plus|idrive7-cluster-plus/*) cm=true ;;
                 idrive7-hybrid-capture|idrive7-hybrid-capture/*) hc=true ;;
+                mgu-localsend|mgu-localsend/*) ls=true ;;
                 idrive-apps|idrive-apps/*) ia=true ;;
                 release/test_*.js) release_tools=true ;;
                 release/*|mgu-repo.json|.gitmodules|.github/workflows/*)
@@ -92,17 +95,20 @@ jobs:
           if [ "$all" = "true" ]; then
             cm=$has_cm
             hc=$has_hc
+            ls=$has_ls
             ia=$has_ia
             release_tools=true
           else
             if [ "$has_cm" != "true" ]; then cm=false; fi
             if [ "$has_hc" != "true" ]; then hc=false; fi
+            if [ "$has_ls" != "true" ]; then ls=false; fi
             if [ "$has_ia" != "true" ]; then ia=false; fi
           fi
 
           {
             echo "cluster_metrics=$cm"
             echo "hybrid_capture=$hc"
+            echo "mgu_localsend=$ls"
             echo "idrive_apps=$ia"
             echo "release_tools=$release_tools"
             echo "all=$all"
@@ -160,6 +166,36 @@ jobs:
       - name: Build & verify hybrid_capture MGU Store package
         run: node release/build_catalog.js --only hybrid_capture
 
+  mgu-localsend:
+    needs: changes
+    if: needs.changes.outputs.mgu_localsend == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize mgu-localsend submodule
+        run: git submodule update --init --recursive --depth 1 mgu-localsend
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Run mgu-localsend Go & JS test suites
+        working-directory: mgu-localsend
+        run: |
+          go -C daemon test -v -race ./...
+          node test/run_tests.js
+
+      - name: Build & verify mgu-localsend tool + app MGU Store packages
+        run: node release/build_catalog.js --only mgu-localsend,localsend
+
   idrive-apps:
     needs: changes
     if: needs.changes.outputs.idrive_apps == 'true'
@@ -199,11 +235,16 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
       - name: Run catalog builder tests
         run: node release/test_build_catalog.js
 
   ci:
-    needs: [changes, cluster-metrics, hybrid-capture, idrive-apps, release-tools]
+    needs: [changes, cluster-metrics, hybrid-capture, mgu-localsend, idrive-apps, release-tools]
     if: always()
     runs-on: ubuntu-latest
     steps:
