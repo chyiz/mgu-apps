@@ -56,11 +56,11 @@
       "icon": "icon.png",
       "mguHmi": ["ID7"],
       "requires": {
-        "mgu-localsend": "0.1.0"
+        "mgu-localsend": "0.2.0"
       },
       "uninstallable": true,
       "build": {
-        "python": "mgu-localsend/vendor/cauliflowermossgrape-idrive7-apps/kit/tools/build.py",
+        "python": "mgu-localsend/scripts/build_app.py",
         "args": ["{id}"],
         "sdk": "mgu-localsend/oap-sdk",
         "output": "mgu-localsend/dist/{id}@{version}.tgz"
