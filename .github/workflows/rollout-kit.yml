@@ -102,9 +102,21 @@ jobs:
         target: ${{ fromJson(needs.plan.outputs.matrix) }}
     name: Rollout ${{ matrix.target.repoKey }}
     steps:
+      - name: Check GitHub App secret availability
+        id: check_app
+        env:
+          APP_ID: ${{ secrets.MGU_BOT_APP_ID }}
+          APP_KEY: ${{ secrets.MGU_BOT_PRIVATE_KEY }}
+        run: |
+          if [ -n "$APP_ID" ] && [ -n "$APP_KEY" ]; then
+            echo "has_app_creds=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_app_creds=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Mint GitHub App token (when configured)
         id: app_token
-        if: ${{ secrets.MGU_BOT_APP_ID != '' && secrets.MGU_BOT_PRIVATE_KEY != '' }}
+        if: steps.check_app.outputs.has_app_creds == 'true'
         uses: actions/create-github-app-token@v1
         with:
           app-id: ${{ secrets.MGU_BOT_APP_ID }}
