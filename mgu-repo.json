@@ -65,6 +65,21 @@
         "sdk": "mgu-localsend/oap-sdk",
         "output": "mgu-localsend/dist/{id}@{version}.tgz"
       }
+    },
+    {
+      "id": "dashcam_sender",
+      "kind": "app",
+      "path": "idrive7-dashcam-sender/apps/dashcam_sender",
+      "manifest": "app.json",
+      "icon": "icon.png",
+      "mguHmi": ["ID7"],
+      "uninstallable": true,
+      "build": {
+        "python": "idrive7-dashcam-sender/scripts/build_app.py",
+        "args": ["{id}"],
+        "sdk": "idrive7-dashcam-sender/oap-sdk",
+        "output": "idrive7-dashcam-sender/dist/{id}@{version}.tgz"
+      }
     }
   ]
 }

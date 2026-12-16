@@ -11,3 +11,6 @@
 [submodule "mgu-localsend"]
 	path = mgu-localsend
 	url = https://github.com/chyiz/mgu-localsend.git
+[submodule "idrive7-dashcam-sender"]
+	path = idrive7-dashcam-sender
+	url = https://github.com/chyiz/idrive7-dashcam-sender.git

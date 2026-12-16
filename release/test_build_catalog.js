@@ -15,6 +15,7 @@ const SCRIPT = path.join(__dirname, 'build_catalog.js');
 const repoDoc = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
 const hasHybrid = repoDoc.components.some((c) => c.id === 'hybrid_capture');
 const hasLocalSend = repoDoc.components.some((c) => c.id === 'mgu-localsend') && repoDoc.components.some((c) => c.id === 'localsend');
+const hasDashcamSender = repoDoc.components.some((c) => c.id === 'dashcam_sender');
 const hasIdrive = fs.existsSync(path.join(ROOT, 'idrive-apps', 'release', 'release.js'));
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mgu-build-catalog-test-'));
@@ -117,6 +118,21 @@ test('--only cluster_metrics --merge-catalog carries over untouched entries bit-
             }
         );
     }
+    if (hasDashcamSender) {
+        prevComponents.push({
+            id: 'dashcam_sender',
+            kind: 'app',
+            title: 'Dashcam Sender',
+            description: 'Keep dashcam sender',
+            author: 'chyiz',
+            version: '0.1.0',
+            artifact: { name: 'dashcam_sender@0.1.0.tgz', size: 4444, sha256: 'keep-ds-sha', url: 'https://keep/ds.tgz' },
+            uninstallable: true,
+            mguHmi: ['ID7'],
+            icon: 'dashcam_sender.png',
+            iconSha256: 'keep-ds-icon-sha',
+        });
+    }
     if (hasIdrive) {
         prevComponents.push(
             {
@@ -177,6 +193,10 @@ test('--only cluster_metrics --merge-catalog carries over untouched entries bit-
         assert.strictEqual(store.apps['mgu-localsend'], undefined, 'tool entries must not appear in mgu-store.json apps');
         assert.strictEqual(store.apps.localsend.iconSha256, 'keep-ls-icon-sha');
     }
+    if (hasDashcamSender) {
+        assert.deepStrictEqual(byId.get('dashcam_sender'), prevComponents.find((c) => c.id === 'dashcam_sender'));
+        assert.strictEqual(store.apps.dashcam_sender.iconSha256, 'keep-ds-icon-sha');
+    }
     if (hasIdrive) {
         assert.deepStrictEqual(byId.get('robertn_waze_cluster'), prevComponents.find((c) => c.id === 'robertn_waze_cluster'));
         assert.deepStrictEqual(byId.get('waze-on-cluster'), prevComponents.find((c) => c.id === 'waze-on-cluster'));
@@ -193,6 +213,11 @@ if (hasHybrid) {
             prevComponents.push(
                 { id: 'mgu-localsend', kind: 'tool', title: 'LocalSend Service', description: 'd', author: 'chyiz', version: '0.1.0', artifact: { name: 'ls-tool.tgz', size: 1, sha256: 's', url: 'u' } },
                 { id: 'localsend', kind: 'app', title: 'LocalSend', description: 'd', author: 'chyiz', version: '0.1.0', artifact: { name: 'ls-app.tgz', size: 1, sha256: 's', url: 'u' } }
+            );
+        }
+        if (hasDashcamSender) {
+            prevComponents.push(
+                { id: 'dashcam_sender', kind: 'app', title: 'Dashcam Sender', description: 'd', author: 'chyiz', version: '0.1.0', artifact: { name: 'ds.tgz', size: 1, sha256: 's', url: 'u' } }
             );
         }
         if (hasIdrive) {
@@ -236,6 +261,28 @@ if (hasLocalSend) {
 
         const store = JSON.parse(fs.readFileSync(path.join(outDir, 'mgu-store.json'), 'utf8'));
         assert.deepStrictEqual(Object.keys(store.apps), ['localsend']);
+    });
+}
+
+if (hasDashcamSender) {
+    test('--only dashcam_sender builds standalone app with optional LocalSend and keeps submodule clean', () => {
+        const outDir = path.join(tmpRoot, 'only-ds');
+        const res = runBuild(['--out', outDir, '--only', 'dashcam_sender', '--base-url', 'https://example.test/dev']);
+        assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+
+        const files = fs.readdirSync(outDir).sort();
+        assert(files.some((f) => /^dashcam_sender@.*\.tgz$/.test(f)), `expected dashcam_sender tgz in ${files}`);
+        assert(files.includes('dashcam_sender.png'), `expected dashcam_sender.png in ${files}`);
+
+        const cat = JSON.parse(fs.readFileSync(path.join(outDir, 'catalog.json'), 'utf8'));
+        assert.deepStrictEqual(cat.components.map((c) => c.id), ['dashcam_sender']);
+        const app = cat.components[0];
+        assert.strictEqual(app.kind, 'app');
+        assert.strictEqual(app.requires, undefined, 'mgu-localsend should remain optional for dashcam_sender');
+        assert.deepStrictEqual(app.mguHmi, ['ID7']);
+
+        const store = JSON.parse(fs.readFileSync(path.join(outDir, 'mgu-store.json'), 'utf8'));
+        assert.deepStrictEqual(Object.keys(store.apps), ['dashcam_sender']);
     });
 }
 

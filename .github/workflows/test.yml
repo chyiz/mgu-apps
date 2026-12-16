@@ -22,6 +22,7 @@ jobs:
       cluster_metrics: ${{ steps.paths.outputs.cluster_metrics }}
       hybrid_capture: ${{ steps.paths.outputs.hybrid_capture }}
       mgu_localsend: ${{ steps.paths.outputs.mgu_localsend }}
+      dashcam_sender: ${{ steps.paths.outputs.dashcam_sender }}
       idrive_apps: ${{ steps.paths.outputs.idrive_apps }}
       release_tools: ${{ steps.paths.outputs.release_tools }}
       all: ${{ steps.paths.outputs.all }}
@@ -40,13 +41,14 @@ jobs:
           set -euo pipefail
 
           tree=$(gh api "repos/$REPO/git/trees/$SHA" --jq '.tree[].path')
-          has_cm=false; has_hc=false; has_ls=false; has_ia=false
+          has_cm=false; has_hc=false; has_ls=false; has_ds=false; has_ia=false
           if grep -qx 'idrive7-cluster-plus' <<< "$tree"; then has_cm=true; fi
           if grep -qx 'idrive7-hybrid-capture' <<< "$tree"; then has_hc=true; fi
           if grep -qx 'mgu-localsend' <<< "$tree"; then has_ls=true; fi
+          if grep -qx 'idrive7-dashcam-sender' <<< "$tree"; then has_ds=true; fi
           if grep -qx 'idrive-apps' <<< "$tree"; then has_ia=true; fi
 
-          cm=false; hc=false; ls=false; ia=false; release_tools=false; all=false
+          cm=false; hc=false; ls=false; ds=false; ia=false; release_tools=false; all=false
           files=""
 
           if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR" ]; then
@@ -78,6 +80,7 @@ jobs:
                 idrive7-cluster-plus|idrive7-cluster-plus/*) cm=true ;;
                 idrive7-hybrid-capture|idrive7-hybrid-capture/*) hc=true ;;
                 mgu-localsend|mgu-localsend/*) ls=true ;;
+                idrive7-dashcam-sender|idrive7-dashcam-sender/*) ds=true ;;
                 idrive-apps|idrive-apps/*) ia=true ;;
                 release/test_*.js) release_tools=true ;;
                 release/*|mgu-repo.json|.gitmodules|.github/workflows/*)
@@ -96,12 +99,14 @@ jobs:
             cm=$has_cm
             hc=$has_hc
             ls=$has_ls
+            ds=$has_ds
             ia=$has_ia
             release_tools=true
           else
             if [ "$has_cm" != "true" ]; then cm=false; fi
             if [ "$has_hc" != "true" ]; then hc=false; fi
             if [ "$has_ls" != "true" ]; then ls=false; fi
+            if [ "$has_ds" != "true" ]; then ds=false; fi
             if [ "$has_ia" != "true" ]; then ia=false; fi
           fi
 
@@ -109,6 +114,7 @@ jobs:
             echo "cluster_metrics=$cm"
             echo "hybrid_capture=$hc"
             echo "mgu_localsend=$ls"
+            echo "dashcam_sender=$ds"
             echo "idrive_apps=$ia"
             echo "release_tools=$release_tools"
             echo "all=$all"
@@ -196,6 +202,32 @@ jobs:
       - name: Build & verify mgu-localsend tool + app MGU Store packages
         run: node release/build_catalog.js --only mgu-localsend,localsend
 
+  dashcam-sender:
+    needs: changes
+    if: needs.changes.outputs.dashcam_sender == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize idrive7-dashcam-sender submodule
+        run: git submodule update --init --recursive --depth 1 idrive7-dashcam-sender
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run idrive7-dashcam-sender test suite
+        working-directory: idrive7-dashcam-sender
+        run: |
+          python3 scripts/build_app.py --stub-sdk dashcam_sender
+          node test/run_tests.js
+          rm -rf dist oap-sdk
+
+      - name: Build & verify dashcam_sender MGU Store package
+        run: node release/build_catalog.js --only dashcam_sender
+
   idrive-apps:
     needs: changes
     if: needs.changes.outputs.idrive_apps == 'true'
@@ -244,7 +276,7 @@ jobs:
         run: node release/test_build_catalog.js
 
   ci:
-    needs: [changes, cluster-metrics, hybrid-capture, mgu-localsend, idrive-apps, release-tools]
+    needs: [changes, cluster-metrics, hybrid-capture, mgu-localsend, dashcam-sender, idrive-apps, release-tools]
     if: always()
     runs-on: ubuntu-latest
     steps:
