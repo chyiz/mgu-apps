@@ -5,152 +5,193 @@ on:
     branches:
       - develop
     tags:
-      - 'v*.*.*'
-  workflow_dispatch:
+      - '*@*.*.*'
+  workflow_call:
     inputs:
-      tag:
-        description: 'Release tag (e.g. v0.1.0)'
+      ref:
+        description: 'Git ref/SHA in chyiz/mgu-apps to build from'
         required: true
-        default: 'v0.1.0'
+        type: string
+      mode:
+        description: 'Channel mode: develop or release'
+        required: true
+        type: string
+      tag:
+        description: 'Release tag (catalog-develop or <component>@<x.y.z>)'
+        required: true
+        type: string
+      only:
+        description: 'Comma-separated component IDs to build incrementally (empty = all)'
+        required: false
+        default: ''
+        type: string
+      expected_version:
+        description: 'Expected X.Y.Z version when publishing a single per-app release'
+        required: false
+        default: ''
+        type: string
+      all_changed:
+        description: 'Whether to force a full rebuild instead of incremental merge'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: publish-${{ inputs.mode || (startsWith(github.ref, 'refs/tags/') && 'release' || github.ref) }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  changes:
+  plan:
     runs-on: ubuntu-latest
     outputs:
-      cluster_metrics: ${{ steps.paths.outputs.cluster_metrics }}
-      hybrid_capture: ${{ steps.paths.outputs.hybrid_capture }}
-      mgu_localsend: ${{ steps.paths.outputs.mgu_localsend }}
-      dashcam_sender: ${{ steps.paths.outputs.dashcam_sender }}
-      idrive_apps: ${{ steps.paths.outputs.idrive_apps }}
-      idrive_apps_test: ${{ steps.paths.outputs.idrive_apps_test }}
-      all: ${{ steps.paths.outputs.all }}
-      only: ${{ steps.paths.outputs.only }}
-      any_app: ${{ steps.paths.outputs.any_app }}
+      ref: ${{ steps.meta.outputs.ref }}
+      mode: ${{ steps.meta.outputs.mode }}
+      tag: ${{ steps.meta.outputs.tag }}
+      app_id: ${{ steps.meta.outputs.app_id }}
+      expected_version: ${{ steps.meta.outputs.expected_version }}
+      base_url: ${{ steps.meta.outputs.base_url }}
+      only: ${{ steps.meta.outputs.only }}
+      all: ${{ steps.meta.outputs.all }}
+      any_app: ${{ steps.meta.outputs.any_app }}
+      idrive_apps: ${{ steps.meta.outputs.idrive_apps }}
+      idrive_apps_test: ${{ steps.meta.outputs.idrive_apps_test }}
     steps:
-      - name: Detect changed app submodules & release triggers
-        id: paths
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Determine release channel, tag, and changed components
+        id: meta
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
           BEFORE: ${{ github.event.before }}
           SHA: ${{ github.sha }}
+          IN_REF: ${{ inputs.ref }}
+          IN_MODE: ${{ inputs.mode }}
+          IN_TAG: ${{ inputs.tag }}
+          IN_ONLY: ${{ inputs.only }}
+          IN_EXP_VER: ${{ inputs.expected_version }}
+          IN_ALL: ${{ inputs.all_changed }}
         run: |
           set -euo pipefail
 
-          tree=$(gh api "repos/$REPO/git/trees/$SHA" --jq '.tree[].path')
-          has_cm=false; has_hc=false; has_ls=false; has_ds=false; has_ia=false
-          if grep -qx 'idrive7-cluster-plus' <<< "$tree"; then has_cm=true; fi
-          if grep -qx 'idrive7-hybrid-capture' <<< "$tree"; then has_hc=true; fi
-          if grep -qx 'mgu-localsend' <<< "$tree"; then has_ls=true; fi
-          if grep -qx 'idrive7-dashcam-sender' <<< "$tree"; then has_ds=true; fi
-          if grep -qx 'idrive-apps' <<< "$tree"; then has_ia=true; fi
-
-          cm=false; hc=false; ls=false; ds=false; ia=false; ia_test=false; all=false; all_tests=false
-          files=""
-
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [[ "$REF" == refs/tags/* ]]; then
-            all=true
-            all_tests=true
-          elif [ "$EVENT_NAME" = "push" ]; then
-            if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
-              all=true
-              all_tests=true
-            elif cmp_json=$(gh api "repos/$REPO/compare/${BEFORE}...${SHA}" 2>/dev/null); then
-              file_count=$(jq '.files | length' <<< "$cmp_json")
-              if [ "$file_count" -ge 300 ]; then
-                all=true
-                all_tests=true
-              else
-                files=$(jq -r '.files[] | .filename, (.previous_filename // empty)' <<< "$cmp_json")
+          if [ "$EVENT_NAME" = "workflow_call" ]; then
+            MODE="$IN_MODE"
+            TAG="$IN_TAG"
+            TARGET_REF="$IN_REF"
+            ONLY="$IN_ONLY"
+            EXP_VER="$IN_EXP_VER"
+            ALL="$IN_ALL"
+            APP_ID=""
+            if [ "$MODE" = "release" ]; then
+              if ! printf '%s' "$TAG" | grep -Eq '^[a-z0-9][a-z0-9_-]*@[0-9]+\.[0-9]+\.[0-9]+$'; then
+                echo "Error: release tag '$TAG' must match <app_id>@<x.y.z>" >&2
+                exit 1
               fi
+              APP_ID="${TAG%@*}"
+              EXP_VER="${EXP_VER:-${TAG#*@}}"
+              ONLY="${ONLY:-$APP_ID}"
+            fi
+            IDRIVE_APPS=false
+            if [ "$ALL" = "true" ] || [[ ",$ONLY," == *",idrive-apps,"* ]] || [[ ",$ONLY," == *",waze-on-cluster,"* ]]; then
+              IDRIVE_APPS=true
+            fi
+            {
+              echo "ref=$TARGET_REF"
+              echo "mode=$MODE"
+              echo "tag=$TAG"
+              echo "app_id=$APP_ID"
+              echo "expected_version=$EXP_VER"
+              echo "base_url=https://github.com/${REPO}/releases/download/${TAG}"
+              echo "only=$ONLY"
+              echo "all=$ALL"
+              echo "any_app=true"
+              echo "idrive_apps=$IDRIVE_APPS"
+              echo "idrive_apps_test=false"
+            } | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "$REF" == refs/tags/* ]]; then
+            TAG="$REF_NAME"
+            if ! printf '%s' "$TAG" | grep -Eq '^[a-z0-9][a-z0-9_-]*@[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "Error: tag '$TAG' must match <app_id>@<x.y.z> (e.g. cluster_metrics@0.9.30)" >&2
+              exit 1
+            fi
+            APP_ID="${TAG%@*}"
+            APP_VER="${TAG#*@}"
+            {
+              echo "ref=$SHA"
+              echo "mode=release"
+              echo "tag=$TAG"
+              echo "app_id=$APP_ID"
+              echo "expected_version=$APP_VER"
+              echo "base_url=https://github.com/${REPO}/releases/download/${TAG}"
+              echo "only=$APP_ID"
+              echo "all=false"
+              echo "any_app=true"
+              echo "idrive_apps=false"
+              echo "idrive_apps_test=false"
+            } | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Push to develop branch -> incremental develop channel publish
+          FILES_OUT=/tmp/changed-files.txt
+          : > "$FILES_OUT"
+          FORCE_ALL=false
+          if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            FORCE_ALL=true
+          elif cmp_json=$(gh api "repos/$REPO/compare/${BEFORE}...${SHA}" 2>/dev/null); then
+            file_count=$(jq '.files | length' <<< "$cmp_json")
+            if [ "$file_count" -ge 300 ]; then
+              FORCE_ALL=true
             else
-              all=true
-              all_tests=true
+              jq -r '.files[] | .filename, (.previous_filename // empty)' <<< "$cmp_json" > "$FILES_OUT"
             fi
           else
-            all=true
-            all_tests=true
+            FORCE_ALL=true
           fi
 
-          if [ "$all" != "true" ] && [ -n "$files" ]; then
-            while IFS= read -r f; do
-              [ -z "$f" ] && continue
-              case "$f" in
-                README.md|LICENSE|.gitignore|docs/*|.github/workflows/test.yml|release/test_*.js) ;;
-                idrive7-cluster-plus|idrive7-cluster-plus/*) cm=true ;;
-                idrive7-hybrid-capture|idrive7-hybrid-capture/*) hc=true ;;
-                mgu-localsend|mgu-localsend/*) ls=true ;;
-                idrive7-dashcam-sender|idrive7-dashcam-sender/*) ds=true ;;
-                idrive-apps|idrive-apps/*) ia=true; ia_test=true ;;
-                .github/workflows/release.yml) all=true; all_tests=true ;;
-                release/*|mgu-repo.json|.gitmodules) all=true ;;
-                *) all=true ;;
-              esac
-            done <<< "$files"
-          fi
-
-          if [ "$all" = "true" ]; then
-            cm=$has_cm
-            hc=$has_hc
-            ls=$has_ls
-            ds=$has_ds
-            ia=$has_ia
-          else
-            if [ "$has_cm" != "true" ]; then cm=false; fi
-            if [ "$has_hc" != "true" ]; then hc=false; fi
-            if [ "$has_ls" != "true" ]; then ls=false; fi
-            if [ "$has_ds" != "true" ]; then ds=false; fi
-            if [ "$has_ia" != "true" ]; then ia=false; fi
-          fi
-
-          if [ "$all_tests" = "true" ]; then
-            ia_test=$has_ia
-          elif [ "$has_ia" != "true" ]; then
-            ia_test=false
-          fi
-
-          only=""
-          if [ "$all" != "true" ]; then
-            if [ "$cm" = "true" ]; then only="${only:+$only,}cluster_metrics"; fi
-            if [ "$hc" = "true" ]; then only="${only:+$only,}hybrid_capture"; fi
-            if [ "$ls" = "true" ]; then only="${only:+$only,}mgu-localsend,localsend"; fi
-            if [ "$ds" = "true" ]; then only="${only:+$only,}dashcam_sender"; fi
-            if [ "$ia" = "true" ]; then only="${only:+$only,}idrive-apps"; fi
-          fi
-
-          any_app=false
-          if [ "$cm" = "true" ] || [ "$hc" = "true" ] || [ "$ls" = "true" ] || [ "$ds" = "true" ] || [ "$ia" = "true" ] || [ "$all" = "true" ]; then
-            any_app=true
-          fi
+          node release/release_tool.js detect-changes \
+            --mode release \
+            --event "$EVENT_NAME" \
+            --ref "$REF" \
+            --all "$FORCE_ALL" \
+            --files-file "$FILES_OUT" \
+            --github-output "$GITHUB_OUTPUT"
 
           {
-            echo "cluster_metrics=$cm"
-            echo "hybrid_capture=$hc"
-            echo "mgu_localsend=$ls"
-            echo "dashcam_sender=$ds"
-            echo "idrive_apps=$ia"
-            echo "idrive_apps_test=$ia_test"
-            echo "all=$all"
-            echo "only=$only"
-            echo "any_app=$any_app"
+            echo "ref=$SHA"
+            echo "mode=develop"
+            echo "tag=catalog-develop"
+            echo "app_id="
+            echo "expected_version="
+            echo "base_url=https://github.com/${REPO}/releases/download/catalog-develop"
           } | tee -a "$GITHUB_OUTPUT"
 
   waze-on-cluster:
-    needs: changes
-    if: needs.changes.outputs.idrive_apps_test == 'true'
+    needs: plan
+    if: needs.plan.outputs.idrive_apps_test == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
 
       - name: Initialize idrive-apps submodule
         run: git submodule update --init --depth 1 idrive-apps
@@ -171,12 +212,14 @@ jobs:
           node idrive-apps/apps/robertn_waze_cluster/tools/test_i18n.js
 
   waze-on-cluster-x86:
-    needs: changes
-    if: needs.changes.outputs.idrive_apps_test == 'true'
+    needs: plan
+    if: needs.plan.outputs.idrive_apps_test == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
 
       - name: Initialize idrive-apps submodule
         run: git submodule update --init --depth 1 idrive-apps
@@ -184,12 +227,12 @@ jobs:
       - name: Run waze-on-cluster target toolchain (x86 Docker) tests
         run: make -C idrive-apps/native/waze-on-cluster test-x86
 
-  release:
-    needs: [changes, waze-on-cluster, waze-on-cluster-x86]
+  publish:
+    needs: [plan, waze-on-cluster, waze-on-cluster-x86]
     if: |
       always() && !cancelled() &&
-      needs.changes.result == 'success' &&
-      needs.changes.outputs.any_app == 'true' &&
+      needs.plan.result == 'success' &&
+      needs.plan.outputs.any_app == 'true' &&
       (needs.waze-on-cluster.result == 'success' || needs.waze-on-cluster.result == 'skipped') &&
       (needs.waze-on-cluster-x86.result == 'success' || needs.waze-on-cluster-x86.result == 'skipped')
     runs-on: ubuntu-latest
@@ -199,6 +242,7 @@ jobs:
       - name: Checkout with nested app submodules
         uses: actions/checkout@v4
         with:
+          ref: ${{ needs.plan.outputs.ref }}
           submodules: recursive
 
       - name: Setup Node.js
@@ -206,43 +250,38 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Setup Go
+      - name: Setup Go (when mgu-localsend is present on this branch)
+        if: hashFiles('mgu-localsend/daemon/go.mod') != ''
         uses: actions/setup-go@v5
         with:
           go-version-file: mgu-localsend/daemon/go.mod
 
-      - name: Determine release channel & tag
-        id: meta
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "mode=stable" >> "$GITHUB_OUTPUT"
-            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-            echo "base_url=https://github.com/${GITHUB_REPOSITORY}/releases/download/${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.ref }}" = "refs/heads/develop" ]; then
-            echo "mode=develop" >> "$GITHUB_OUTPUT"
-            echo "tag=catalog-develop" >> "$GITHUB_OUTPUT"
-            echo "base_url=https://github.com/${GITHUB_REPOSITORY}/releases/download/catalog-develop" >> "$GITHUB_OUTPUT"
-          else
-            echo "mode=stable" >> "$GITHUB_OUTPUT"
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-            echo "base_url=https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Build MGU Store packages & Schema 2 catalog
         env:
           GH_TOKEN: ${{ github.token }}
-          MODE: ${{ steps.meta.outputs.mode }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          BASE_URL: ${{ steps.meta.outputs.base_url }}
-          ALL_CHANGED: ${{ needs.changes.outputs.all }}
-          ONLY: ${{ needs.changes.outputs.only }}
-          IDRIVE_APPS_CHANGED: ${{ needs.changes.outputs.idrive_apps }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          BASE_URL: ${{ needs.plan.outputs.base_url }}
+          ALL_CHANGED: ${{ needs.plan.outputs.all }}
+          ONLY: ${{ needs.plan.outputs.only }}
+          EXP_VER: ${{ needs.plan.outputs.expected_version }}
+          IDRIVE_APPS_CHANGED: ${{ needs.plan.outputs.idrive_apps }}
         run: |
           set -euo pipefail
           BUILD_ARGS=(--base-url "$BASE_URL")
           NEED_FULL=true
 
-          if [ "$MODE" = "develop" ] && [ "$ALL_CHANGED" != "true" ] && [ -n "$ONLY" ]; then
+          if [ "$MODE" = "release" ]; then
+            BUILD_ARGS+=(--only "$ONLY" --strict-only)
+            if [ -n "$EXP_VER" ]; then
+              BUILD_ARGS+=(--expected-version "$EXP_VER")
+            fi
+            mkdir -p /tmp/prev-catalog
+            if gh release download catalog -p catalog.json -D /tmp/prev-catalog --clobber 2>/dev/null && [ -f /tmp/prev-catalog/catalog.json ]; then
+              BUILD_ARGS+=(--merge-catalog /tmp/prev-catalog/catalog.json)
+            fi
+            NEED_FULL=false
+          elif [ "$MODE" = "develop" ] && [ "$ALL_CHANGED" != "true" ] && [ -n "$ONLY" ]; then
             mkdir -p /tmp/prev-catalog
             if gh release download "$TAG" -p catalog.json -D /tmp/prev-catalog --clobber 2>/dev/null && [ -f /tmp/prev-catalog/catalog.json ]; then
               BUILD_ARGS+=(--only "$ONLY" --merge-catalog /tmp/prev-catalog/catalog.json)
@@ -256,7 +295,7 @@ jobs:
             need_idrive_history=false
             if [ "$NEED_FULL" = "true" ] || [ "$IDRIVE_APPS_CHANGED" = "true" ]; then
               need_idrive_history=true
-            elif [ -f /tmp/prev-catalog/catalog.json ]; then
+            elif [ "$MODE" = "develop" ] && [ -f /tmp/prev-catalog/catalog.json ]; then
               if ! node -e '
                 const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
                 const ids = new Set((c.components || []).map(x => x.id));
@@ -272,14 +311,19 @@ jobs:
 
           node release/build_catalog.js "${BUILD_ARGS[@]}"
 
-      - name: Upload versioned GitHub Release assets (stable)
-        if: steps.meta.outputs.mode == 'stable'
+      - name: Upload per-app GitHub Release assets (release channel)
+        if: needs.plan.outputs.mode == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.meta.outputs.tag }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          APP_ID: ${{ needs.plan.outputs.app_id }}
+          APP_VERSION: ${{ needs.plan.outputs.expected_version }}
         run: |
-          shopt -s nullglob
-          ASSETS=(dist/*.tgz dist/*.png dist/mgu-store.json)
+          set -euo pipefail
+          ASSETS=("dist/${APP_ID}@${APP_VERSION}.tgz" "dist/mgu-store.json")
+          if [ -f "dist/${APP_ID}.png" ]; then
+            ASSETS+=("dist/${APP_ID}.png")
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
@@ -288,8 +332,8 @@ jobs:
               --generate-notes
           fi
 
-      - name: Update rolling `catalog` release for MGU Store (stable)
-        if: steps.meta.outputs.mode == 'stable'
+      - name: Update rolling `catalog` release for MGU Store (release channel)
+        if: needs.plan.outputs.mode == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -303,8 +347,8 @@ jobs:
               --notes "Automated MGU Store Schema 2 catalog index."
           fi
 
-      - name: Update rolling `catalog-develop` prerelease for MGU Store (develop)
-        if: steps.meta.outputs.mode == 'develop'
+      - name: Update rolling `catalog-develop` prerelease for MGU Store (develop channel)
+        if: needs.plan.outputs.mode == 'develop'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -320,7 +364,7 @@ jobs:
           fi
 
       - name: Mirror `catalog.json` + icons to `catalog-develop` branch (raw.githubusercontent.com HMI source)
-        if: steps.meta.outputs.mode == 'develop'
+        if: needs.plan.outputs.mode == 'develop'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -329,8 +373,6 @@ jobs:
           TMP_DIR=$(mktemp -d)
           REMOTE_URL="https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git"
 
-          # Seed from existing catalog-develop branch (refs/heads/catalog-develop, not tag)
-          # so untouched app icons remain intact during incremental develop releases.
           git -C "$TMP_DIR" init -b catalog-develop >/dev/null
           if git -C "$TMP_DIR" fetch --depth 1 "$REMOTE_URL" refs/heads/catalog-develop 2>/dev/null; then
             git -C "$TMP_DIR" checkout FETCH_HEAD -- .
@@ -374,3 +416,23 @@ jobs:
           git add .
           git commit -m "chore: publish develop catalog (${GITHUB_SHA::7})"
           git push --force "$REMOTE_URL" catalog-develop:refs/heads/catalog-develop
+
+      - name: Write publish summary
+        env:
+          MODE: ${{ needs.plan.outputs.mode }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const cat = JSON.parse(fs.readFileSync("dist/catalog.json", "utf8"));
+            const lines = [
+              `### Published MGU Store Catalog (\`${process.env.MODE}\` -> \`${process.env.TAG}\`)`,
+              "",
+              "| Component | Kind | Version | Artifact |",
+              "|---|---|---|---|",
+            ];
+            for (const c of cat.components || []) {
+              lines.push(`| \`${c.id}\` | ${c.kind} | \`${c.version}\` | \`${c.artifact.name}\` |`);
+            }
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          '
