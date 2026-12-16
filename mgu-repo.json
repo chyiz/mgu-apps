@@ -3,29 +3,29 @@
   "repos": {
     "idrive7-cluster-plus": {
       "repo": "chyiz/idrive7-cluster-plus",
-      "usesKit": false,
+      "usesKit": true,
       "kitPath": "vendor/mgu-kit",
       "defaultBranch": {
         "develop": "develop",
         "release": "main"
       },
-      "test": "python3 scripts/mgu_build.py --stub-sdk cluster_metrics && node test/run_tests.js && rm -rf dist oap-sdk",
+      "test": "npm run upstream:verify && npm run build && npm test && rm -rf dist oap-sdk",
       "components": ["cluster_metrics"]
     },
     "idrive7-hybrid-capture": {
       "repo": "chyiz/idrive7-hybrid-capture",
-      "usesKit": false,
+      "usesKit": true,
       "kitPath": "vendor/mgu-kit",
       "defaultBranch": {
         "develop": "main",
         "release": "main"
       },
-      "test": "python3 vendor/cauliflowermossgrape-idrive7-apps/kit/tools/build.py --stub-sdk hybrid_capture && node test/run_tests.js && rm -rf dist oap-sdk",
+      "test": "npm run build && npm test && rm -rf dist oap-sdk",
       "components": ["hybrid_capture"]
     },
     "mgu-localsend": {
       "repo": "chyiz/mgu-localsend",
-      "usesKit": false,
+      "usesKit": true,
       "kitPath": "vendor/mgu-kit",
       "goVersionFile": "daemon/go.mod",
       "defaultBranch": {
@@ -37,13 +37,13 @@
     },
     "idrive7-dashcam-sender": {
       "repo": "chyiz/idrive7-dashcam-sender",
-      "usesKit": false,
+      "usesKit": true,
       "kitPath": "vendor/mgu-kit",
       "defaultBranch": {
         "develop": "develop",
         "release": "main"
       },
-      "test": "python3 scripts/build_app.py --stub-sdk dashcam_sender && node test/run_tests.js && rm -rf dist oap-sdk",
+      "test": "npm run build && npm test && rm -rf dist oap-sdk",
       "components": ["dashcam_sender"]
     },
     "idrive-apps": {
@@ -85,7 +85,7 @@
       "mguHmi": ["ID7"],
       "uninstallable": true,
       "build": {
-        "python": "idrive7-hybrid-capture/vendor/cauliflowermossgrape-idrive7-apps/kit/tools/build.py",
+        "python": "idrive7-hybrid-capture/scripts/build_app.py",
         "args": ["{id}"],
         "output": "idrive7-hybrid-capture/dist/{id}@{version}.tgz"
       }
