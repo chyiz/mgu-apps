@@ -1,0 +1,408 @@
+name: Roll Out mgu-kit
+
+on:
+  workflow_dispatch:
+    inputs:
+      kit_ref:
+        description: 'Branch, tag, or commit SHA of chyiz/mgu-kit'
+        required: true
+        default: main
+        type: string
+      targets:
+        description: 'all, or comma-separated component/repo IDs (e.g. cluster_metrics,localsend)'
+        required: true
+        default: all
+        type: string
+      mode:
+        description: 'release-develop = bump+push+publish develop, pr-only = open PRs, test-only = dry-run verify'
+        required: true
+        default: release-develop
+        type: choice
+        options:
+          - release-develop
+          - pr-only
+          - test-only
+      skip_unchanged:
+        description: 'Skip apps whose vendor/mgu-kit is already at kit_ref'
+        required: false
+        default: true
+        type: boolean
+  repository_dispatch:
+    types:
+      - mgu-kit-updated
+
+concurrency:
+  group: rollout-kit-${{ inputs.mode || github.event.client_payload.mode || 'release-develop' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      kit_sha: ${{ steps.resolve.outputs.kit_sha }}
+      kit_short: ${{ steps.resolve.outputs.kit_short }}
+      mode: ${{ steps.resolve.outputs.mode }}
+      skip_unchanged: ${{ steps.resolve.outputs.skip_unchanged }}
+      matrix: ${{ steps.repos.outputs.matrix }}
+      count: ${{ steps.repos.outputs.count }}
+    steps:
+      - name: Checkout chyiz/mgu-apps (develop)
+        uses: actions/checkout@v4
+        with:
+          ref: develop
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Resolve chyiz/mgu-kit ref to commit SHA
+        id: resolve
+        env:
+          KIT_REF: ${{ inputs.kit_ref || github.event.client_payload.kit_ref || 'main' }}
+          MODE: ${{ inputs.mode || github.event.client_payload.mode || 'release-develop' }}
+          RAW_SKIP: ${{ inputs.skip_unchanged }}
+        run: |
+          set -euo pipefail
+          SKIP_UNCHANGED="${RAW_SKIP:-true}"
+          if [[ "$KIT_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            KIT_SHA="$KIT_REF"
+          else
+            KIT_SHA=$(git ls-remote https://github.com/chyiz/mgu-kit.git "refs/heads/${KIT_REF}" "refs/tags/${KIT_REF}^{}" "refs/tags/${KIT_REF}" | head -n 1 | awk '{print $1}')
+          fi
+          if [ -z "$KIT_SHA" ]; then
+            echo "::error::Could not resolve ref '$KIT_REF' in https://github.com/chyiz/mgu-kit.git"
+            exit 1
+          fi
+          echo "kit_sha=$KIT_SHA" >> "$GITHUB_OUTPUT"
+          echo "kit_short=${KIT_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "skip_unchanged=$SKIP_UNCHANGED" >> "$GITHUB_OUTPUT"
+
+      - name: List target kit-using app repos
+        id: repos
+        env:
+          TARGETS: ${{ inputs.targets || github.event.client_payload.targets || 'all' }}
+        run: |
+          node release/release_tool.js list-kit-repos \
+            --targets "$TARGETS" \
+            --channel develop \
+            --github-output "$GITHUB_OUTPUT"
+
+  rollout:
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.plan.outputs.matrix) }}
+    name: Rollout ${{ matrix.target.repoKey }}
+    steps:
+      - name: Mint GitHub App token (when configured)
+        id: app_token
+        if: ${{ secrets.MGU_BOT_APP_ID != '' && secrets.MGU_BOT_PRIVATE_KEY != '' }}
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.MGU_BOT_APP_ID }}
+          private-key: ${{ secrets.MGU_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Resolve cross-repo token
+        id: auth
+        env:
+          APP_TOKEN: ${{ steps.app_token.outputs.token }}
+          PAT_TOKEN: ${{ secrets.MGU_RELEASE_TOKEN }}
+          MODE: ${{ needs.plan.outputs.mode }}
+        run: |
+          set -euo pipefail
+          TOKEN=""
+          if [ -n "$APP_TOKEN" ]; then
+            TOKEN="$APP_TOKEN"
+          elif [ -n "$PAT_TOKEN" ]; then
+            TOKEN="$PAT_TOKEN"
+          fi
+          if [ -z "$TOKEN" ] && [ "$MODE" != "test-only" ]; then
+            echo "::error::Cross-repo kit rollout requires either (MGU_BOT_APP_ID + MGU_BOT_PRIVATE_KEY) or MGU_RELEASE_TOKEN secret."
+            exit 1
+          fi
+          if [ -n "$TOKEN" ]; then
+            echo "::add-mask::$TOKEN"
+            echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+          else
+            echo "token=${{ github.token }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout chyiz/mgu-apps (develop)
+        uses: actions/checkout@v4
+        with:
+          ref: develop
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Update vendor/mgu-kit in ${{ matrix.target.repoKey }}
+        id: kit_update
+        env:
+          REPO_KEY: ${{ matrix.target.repoKey }}
+          GITHUB_REPO: ${{ matrix.target.repo }}
+          BRANCH: ${{ matrix.target.branch }}
+          KIT_PATH: ${{ matrix.target.kitPath }}
+          KIT_SHA: ${{ needs.plan.outputs.kit_sha }}
+          SKIP_UNCHANGED: ${{ needs.plan.outputs.skip_unchanged }}
+          CROSS_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -euo pipefail
+          git submodule update --init --depth 1 "$REPO_KEY"
+          git -C "$REPO_KEY" remote set-url origin "https://x-access-token:${CROSS_TOKEN}@github.com/${GITHUB_REPO}.git"
+          git -C "$REPO_KEY" fetch origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
+          git -C "$REPO_KEY" checkout -B "$BRANCH" "refs/remotes/origin/${BRANCH}"
+          git -C "$REPO_KEY" submodule update --init --recursive --depth 1
+
+          CUR_SHA=$(git -C "${REPO_KEY}/${KIT_PATH}" rev-parse HEAD)
+          if [ "$SKIP_UNCHANGED" = "true" ] && [ "$CUR_SHA" = "$KIT_SHA" ]; then
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
+            echo "Already at mgu-kit@${KIT_SHA}; skipping."
+            exit 0
+          fi
+
+          git -C "${REPO_KEY}/${KIT_PATH}" fetch origin "$KIT_SHA" --depth 1
+          git -C "${REPO_KEY}/${KIT_PATH}" checkout "$KIT_SHA"
+          echo "skipped=false" >> "$GITHUB_OUTPUT"
+          echo "old_kit_sha=$CUR_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Go
+        if: steps.kit_update.outputs.skipped != 'true' && matrix.target.goVersionFile != ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ matrix.target.repoKey }}/${{ matrix.target.goVersionFile }}
+
+      - name: Run ${{ matrix.target.repoKey }} test suite with new mgu-kit
+        if: steps.kit_update.outputs.skipped != 'true' && matrix.target.testCommand != ''
+        working-directory: ${{ matrix.target.repoKey }}
+        run: ${{ matrix.target.testCommand }}
+
+      - name: Bump version, verify package, and push/open PR
+        id: apply
+        if: steps.kit_update.outputs.skipped != 'true'
+        env:
+          REPO_KEY: ${{ matrix.target.repoKey }}
+          GITHUB_REPO: ${{ matrix.target.repo }}
+          BRANCH: ${{ matrix.target.branch }}
+          KIT_PATH: ${{ matrix.target.kitPath }}
+          KIT_SHA: ${{ needs.plan.outputs.kit_sha }}
+          KIT_SHORT: ${{ needs.plan.outputs.kit_short }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          ONLY_ARG: ${{ matrix.target.only }}
+          BUMP_COMPS_JSON: ${{ toJson(matrix.target.bumpComponents) }}
+          GH_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/rollout-result
+
+          VERSIONS_STR=""
+          if [ "$MODE" = "release-develop" ]; then
+            VERSIONS_STR=$(node -e '
+              const cp = require("child_process");
+              const comps = JSON.parse(process.env.BUMP_COMPS_JSON);
+              const out = [];
+              for (const cid of comps) {
+                const raw = cp.execFileSync(process.execPath, [
+                  "release/release_tool.js", "bump-version",
+                  "--component", cid, "--bump", "patch"
+                ], { encoding: "utf8" });
+                const info = JSON.parse(raw);
+                out.push(`${cid}@${info.new_version}`);
+              }
+              process.stdout.write(out.join(", "));
+            ')
+          fi
+
+          # Verify built MGU Store package + ES2017 syntax gate
+          node release/build_catalog.js --only "$ONLY_ARG"
+          rm -rf dist
+
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [ "$MODE" = "test-only" ]; then
+            node -e '
+              const fs = require("fs");
+              fs.writeFileSync("/tmp/rollout-result/result.json", JSON.stringify({
+                repoKey: process.env.REPO_KEY,
+                status: "tested",
+                only: process.env.ONLY_ARG,
+                versions: "",
+                sha: ""
+              }, null, 2));
+            '
+            exit 0
+          fi
+
+          git -C "$REPO_KEY" add "$KIT_PATH"
+          if [ "$MODE" = "release-develop" ]; then
+            git -C "$REPO_KEY" add -u
+            git -C "$REPO_KEY" commit -m "chore(kit): update mgu-kit to ${KIT_SHORT} (${VERSIONS_STR})"
+            git -C "$REPO_KEY" push origin "HEAD:refs/heads/${BRANCH}"
+            NEW_SHA=$(git -C "$REPO_KEY" rev-parse HEAD)
+            NEW_SHA="$NEW_SHA" VERSIONS_STR="$VERSIONS_STR" node -e '
+              const fs = require("fs");
+              fs.writeFileSync("/tmp/rollout-result/result.json", JSON.stringify({
+                repoKey: process.env.REPO_KEY,
+                status: "updated",
+                only: process.env.ONLY_ARG,
+                versions: process.env.VERSIONS_STR,
+                sha: process.env.NEW_SHA
+              }, null, 2));
+            '
+          elif [ "$MODE" = "pr-only" ]; then
+            PR_BRANCH="chore/mgu-kit-${KIT_SHORT}"
+            git -C "$REPO_KEY" checkout -B "$PR_BRANCH"
+            git -C "$REPO_KEY" commit -m "chore(kit): update mgu-kit to ${KIT_SHORT}"
+            git -C "$REPO_KEY" push --force origin "HEAD:refs/heads/${PR_BRANCH}"
+            gh pr create --repo "$GITHUB_REPO" \
+              --base "$BRANCH" \
+              --head "$PR_BRANCH" \
+              --title "chore(kit): update mgu-kit to ${KIT_SHORT}" \
+              --body "Automated \`mgu-kit\` update to \`${KIT_SHA}\`. Full test suite and MGU Store package verification passed." \
+              || true
+          fi
+
+      - name: Record skipped result
+        if: steps.kit_update.outputs.skipped == 'true'
+        env:
+          REPO_KEY: ${{ matrix.target.repoKey }}
+          ONLY_ARG: ${{ matrix.target.only }}
+        run: |
+          mkdir -p /tmp/rollout-result
+          node -e '
+            const fs = require("fs");
+            fs.writeFileSync("/tmp/rollout-result/result.json", JSON.stringify({
+              repoKey: process.env.REPO_KEY,
+              status: "skipped",
+              only: process.env.ONLY_ARG,
+              versions: "",
+              sha: ""
+            }, null, 2));
+          '
+
+      - name: Upload rollout result artifact
+        if: needs.plan.outputs.mode == 'release-develop' && (steps.apply.outcome == 'success' || steps.kit_update.outputs.skipped == 'true')
+        uses: actions/upload-artifact@v4
+        with:
+          name: rollout-${{ matrix.target.repoKey }}
+          path: /tmp/rollout-result/result.json
+          retention-days: 1
+
+  fan_in_develop:
+    needs: [plan, rollout]
+    if: always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.mode == 'release-develop'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      should_publish: ${{ steps.sync.outputs.should_publish }}
+      publish_ref: ${{ steps.sync.outputs.publish_ref }}
+      publish_only: ${{ steps.sync.outputs.publish_only }}
+    steps:
+      - name: Checkout chyiz/mgu-apps (develop)
+        uses: actions/checkout@v4
+        with:
+          ref: develop
+          token: ${{ github.token }}
+
+      - name: Download all passing rollout artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: rollout-*
+          path: /tmp/rollout-artifacts
+        continue-on-error: true
+
+      - name: Update all passing submodules in one serialized develop commit
+        id: sync
+        env:
+          KIT_SHORT: ${{ needs.plan.outputs.kit_short }}
+          MATRIX_JSON: ${{ needs.plan.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const cp = require("child_process");
+
+            const targets = JSON.parse(process.env.MATRIX_JSON || "[]");
+            const results = new Map();
+            const root = "/tmp/rollout-artifacts";
+            if (fs.existsSync(root)) {
+              for (const dir of fs.readdirSync(root)) {
+                const fp = path.join(root, dir, "result.json");
+                if (fs.existsSync(fp)) {
+                  const r = JSON.parse(fs.readFileSync(fp, "utf8"));
+                  results.set(r.repoKey, r);
+                }
+              }
+            }
+
+            const updatedRepos = [];
+            const onlySet = new Set();
+            const rows = [
+              `### mgu-kit Rollout Summary (\`${process.env.KIT_SHORT}\`)`,
+              "",
+              "| Repo | Status | Version(s) | Commit |",
+              "|---|---|---|---|",
+            ];
+
+            for (const t of targets) {
+              const r = results.get(t.repoKey);
+              if (!r) {
+                rows.push(`| \`${t.repoKey}\` | failed (not pushed) | — | — |`);
+                continue;
+              }
+              if (r.status === "updated" && r.sha) {
+                cp.execFileSync("git", ["submodule", "update", "--init", "--depth", "1", t.repoKey], { stdio: "inherit" });
+                cp.execFileSync("git", ["-C", t.repoKey, "fetch", "origin", r.sha, "--depth", "1"], { stdio: "inherit" });
+                cp.execFileSync("git", ["-C", t.repoKey, "checkout", r.sha], { stdio: "inherit" });
+                cp.execFileSync("git", ["add", t.repoKey], { stdio: "inherit" });
+                updatedRepos.push(t.repoKey);
+                for (const c of r.only.split(",").filter(Boolean)) onlySet.add(c);
+                rows.push(`| \`${t.repoKey}\` | updated | \`${r.versions}\` | \`${r.sha.slice(0, 7)}\` |`);
+              } else {
+                rows.push(`| \`${t.repoKey}\` | ${r.status} | — | — |`);
+              }
+            }
+
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, rows.join("\n") + "\n");
+
+            const out = process.env.GITHUB_OUTPUT;
+            if (updatedRepos.length === 0) {
+              fs.appendFileSync(out, "should_publish=false\n");
+              process.exit(0);
+            }
+
+            const msg = `chore(kit): roll out mgu-kit@${process.env.KIT_SHORT} (${updatedRepos.join(", ")})`;
+            cp.execFileSync("git", ["commit", "-m", msg], { stdio: "inherit" });
+            cp.execFileSync("git", ["push", "origin", "HEAD:refs/heads/develop"], { stdio: "inherit" });
+            const headSha = cp.execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+            fs.appendFileSync(out, `should_publish=true\npublish_ref=${headSha}\npublish_only=${[...onlySet].join(",")}\n`);
+          '
+
+  publish:
+    needs: fan_in_develop
+    if: needs.fan_in_develop.outputs.should_publish == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      ref: ${{ needs.fan_in_develop.outputs.publish_ref }}
+      mode: develop
+      tag: catalog-develop
+      only: ${{ needs.fan_in_develop.outputs.publish_only }}
+      all_changed: false

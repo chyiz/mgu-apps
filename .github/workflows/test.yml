@@ -2,11 +2,145 @@ name: Validate & Test
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
 
+concurrency:
+  group: validate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
 jobs:
-  test:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      matrix: ${{ steps.paths.outputs.matrix }}
+      has_matrix: ${{ steps.paths.outputs.has_matrix }}
+      idrive_apps_test: ${{ steps.paths.outputs.idrive_apps_test }}
+      release_tools: ${{ steps.paths.outputs.release_tools }}
+      all: ${{ steps.paths.outputs.all }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Detect changed app submodules & shared files
+        id: paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          FILES_OUT=/tmp/changed-files.txt
+          : > "$FILES_OUT"
+          FORCE_ALL=false
+
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR" ]; then
+            if ! gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)' > "$FILES_OUT"; then
+              FORCE_ALL=true
+            fi
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+              FORCE_ALL=true
+            elif cmp_json=$(gh api "repos/$REPO/compare/${BEFORE}...${SHA}" 2>/dev/null); then
+              file_count=$(jq '.files | length' <<< "$cmp_json")
+              if [ "$file_count" -ge 300 ]; then
+                FORCE_ALL=true
+              else
+                jq -r '.files[] | .filename, (.previous_filename // empty)' <<< "$cmp_json" > "$FILES_OUT"
+              fi
+            else
+              FORCE_ALL=true
+            fi
+          else
+            FORCE_ALL=true
+          fi
+
+          node release/release_tool.js detect-changes \
+            --mode test \
+            --event "$EVENT_NAME" \
+            --ref "$REF" \
+            --all "$FORCE_ALL" \
+            --files-file "$FILES_OUT" \
+            --github-output "$GITHUB_OUTPUT"
+
+  test-repo:
+    needs: changes
+    if: needs.changes.outputs.has_matrix == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.changes.outputs.matrix) }}
+    name: Test ${{ matrix.target.repoKey }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize ${{ matrix.target.repoKey }} submodule
+        run: git submodule update --init --recursive --depth 1 "${{ matrix.target.repoKey }}"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Go
+        if: matrix.target.goVersionFile != ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ matrix.target.repoKey }}/${{ matrix.target.goVersionFile }}
+
+      - name: Run ${{ matrix.target.repoKey }} test suite
+        if: "!matrix.target.externalStamp && matrix.target.testCommand != ''"
+        working-directory: ${{ matrix.target.repoKey }}
+        run: ${{ matrix.target.testCommand }}
+
+      - name: Run idrive-apps host & version checks
+        if: matrix.target.externalStamp && matrix.target.repoKey == 'idrive-apps'
+        run: |
+          git -C idrive-apps fetch --unshallow --tags 2>/dev/null || git -C idrive-apps fetch --tags
+          node idrive-apps/release/release.js versions waze-on-cluster@0.13.0
+          make -C idrive-apps/native/waze-on-cluster test
+          node idrive-apps/apps/robertn_waze_cluster/tools/test_control.js
+          node idrive-apps/apps/robertn_waze_cluster/tools/test_page.js
+          node idrive-apps/apps/robertn_waze_cluster/tools/test_profiles.js
+          node idrive-apps/apps/robertn_waze_cluster/tools/test_i18n.js
+
+      - name: Build & verify MGU Store package (${{ matrix.target.only }})
+        run: node release/build_catalog.js --only "${{ matrix.target.only }}"
+
+  waze-on-cluster-x86:
+    needs: changes
+    if: needs.changes.outputs.idrive_apps_test == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize idrive-apps submodule
+        run: git submodule update --init --depth 1 idrive-apps
+
+      - name: Run waze-on-cluster target toolchain (x86 Docker) tests
+        run: make -C idrive-apps/native/waze-on-cluster test-x86
+
+  release-tools:
+    needs: changes
+    if: needs.changes.outputs.release_tools == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout with nested app submodules
@@ -14,17 +148,33 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Setup Node.js & Python
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
-      - name: Run idrive7-cluster-plus test suite
-        working-directory: idrive7-cluster-plus
-        run: |
-          python3 scripts/mgu_build.py --stub-sdk cluster_metrics
-          node test/run_tests.js
-          rm -rf dist oap-sdk
+      - name: Setup Go (when mgu-localsend is present on this branch)
+        if: hashFiles('mgu-localsend/daemon/go.mod') != ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: mgu-localsend/daemon/go.mod
 
-      - name: Build & verify MGU Store catalog (no bundled oap-sdk)
-        run: node release/build_catalog.js
+      - name: Run catalog builder & release tool tests
+        run: node release/test_build_catalog.js
+
+  ci:
+    needs: [changes, test-repo, waze-on-cluster-x86, release-tools]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all required checks succeeded or were skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for r in $RESULTS; do
+            case "$r" in
+              success|skipped) ;;
+              *) exit 1 ;;
+            esac
+          done

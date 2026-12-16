@@ -1,0 +1,344 @@
+name: Release Component
+
+on:
+  workflow_dispatch:
+    inputs:
+      component:
+        description: 'Component to release'
+        required: true
+        type: choice
+        options:
+          - cluster_metrics
+          - hybrid_capture
+          - localsend
+          - mgu-localsend
+          - dashcam_sender
+          - idrive-apps
+      channel:
+        description: 'Target MGU Store channel (develop = rolling test channel, release = stable main + tag)'
+        required: true
+        default: develop
+        type: choice
+        options:
+          - develop
+          - release
+      bump:
+        description: 'Version increment (ignored for idrive-apps or when version override is set)'
+        required: true
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+          - none
+      version:
+        description: 'Optional explicit X.Y.Z version override (overrides bump)'
+        required: false
+        default: ''
+        type: string
+      source_ref:
+        description: 'Optional app repo branch/SHA (defaults to configured channel branch)'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: 'Bump locally, run full tests & package checks, without pushing or publishing'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-component-${{ inputs.channel }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release_component:
+    runs-on: ubuntu-latest
+    outputs:
+      should_publish: ${{ steps.finalize.outputs.should_publish }}
+      publish_ref: ${{ steps.finalize.outputs.publish_ref }}
+      publish_mode: ${{ steps.finalize.outputs.publish_mode }}
+      publish_tag: ${{ steps.finalize.outputs.publish_tag }}
+      publish_only: ${{ steps.finalize.outputs.publish_only }}
+      publish_expected_version: ${{ steps.finalize.outputs.publish_expected_version }}
+    steps:
+      - name: Mint GitHub App token (when MGU_BOT_APP_ID & MGU_BOT_PRIVATE_KEY are configured)
+        id: app_token
+        if: ${{ secrets.MGU_BOT_APP_ID != '' && secrets.MGU_BOT_PRIVATE_KEY != '' }}
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.MGU_BOT_APP_ID }}
+          private-key: ${{ secrets.MGU_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Resolve cross-repo push token
+        id: auth
+        env:
+          APP_TOKEN: ${{ steps.app_token.outputs.token }}
+          PAT_TOKEN: ${{ secrets.MGU_RELEASE_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          BUMP: ${{ inputs.bump }}
+          VERSION_OVERRIDE: ${{ inputs.version }}
+          COMPONENT: ${{ inputs.component }}
+        run: |
+          set -euo pipefail
+          TOKEN=""
+          SOURCE="none"
+          if [ -n "$APP_TOKEN" ]; then
+            TOKEN="$APP_TOKEN"
+            SOURCE="github-app"
+          elif [ -n "$PAT_TOKEN" ]; then
+            TOKEN="$PAT_TOKEN"
+            SOURCE="pat"
+          fi
+
+          NEED_APP_PUSH=true
+          if [ "$DRY_RUN" = "true" ] || [ "$COMPONENT" = "idrive-apps" ]; then
+            NEED_APP_PUSH=false
+          elif [ "$BUMP" = "none" ] && [ -z "$VERSION_OVERRIDE" ]; then
+            NEED_APP_PUSH=false
+          fi
+
+          if [ -z "$TOKEN" ] && [ "$NEED_APP_PUSH" = "true" ]; then
+            echo "::error::Cross-repo push requires either (MGU_BOT_APP_ID + MGU_BOT_PRIVATE_KEY) or MGU_RELEASE_TOKEN secret on chyiz/mgu-apps with Contents: Write on your app repos."
+            exit 1
+          fi
+
+          if [ -n "$TOKEN" ]; then
+            echo "::add-mask::$TOKEN"
+            echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+          else
+            echo "token=${{ github.token }}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "source=$SOURCE" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout chyiz/mgu-apps target channel branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.channel == 'release' && 'main' || 'develop' }}
+          token: ${{ github.token }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Resolve component metadata from channel branch mgu-repo.json
+        id: comp
+        run: |
+          node release/release_tool.js resolve-component \
+            --component "${{ inputs.component }}" \
+            --channel "${{ inputs.channel }}" \
+            --source-ref "${{ inputs.source_ref }}" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Initialize target app submodule & checkout latest source_ref
+        id: app_src
+        env:
+          REPO_KEY: ${{ steps.comp.outputs.repo_key }}
+          GITHUB_REPO: ${{ steps.comp.outputs.github_repo }}
+          SOURCE_REF: ${{ steps.comp.outputs.source_ref }}
+          CROSS_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -euo pipefail
+          git submodule update --init --depth 1 "$REPO_KEY"
+          git -C "$REPO_KEY" remote set-url origin "https://x-access-token:${CROSS_TOKEN}@github.com/${GITHUB_REPO}.git"
+
+          IS_BRANCH=false
+          if git -C "$REPO_KEY" ls-remote --exit-code --heads origin "$SOURCE_REF" >/dev/null 2>&1; then
+            IS_BRANCH=true
+            git -C "$REPO_KEY" fetch origin "refs/heads/${SOURCE_REF}:refs/remotes/origin/${SOURCE_REF}"
+            git -C "$REPO_KEY" checkout -B "$SOURCE_REF" "refs/remotes/origin/${SOURCE_REF}"
+          else
+            git -C "$REPO_KEY" fetch origin "$SOURCE_REF"
+            git -C "$REPO_KEY" checkout --detach FETCH_HEAD
+          fi
+
+          git -C "$REPO_KEY" submodule update --init --recursive --depth 1
+          BASE_SHA=$(git -C "$REPO_KEY" rev-parse HEAD)
+          echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
+          echo "is_branch=$IS_BRANCH" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Go (when target component uses Go)
+        if: steps.comp.outputs.go_version_file != ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ steps.comp.outputs.repo_key }}/${{ steps.comp.outputs.go_version_file }}
+
+      - name: Bump component version locally
+        id: ver
+        if: steps.comp.outputs.external_stamp != 'true'
+        env:
+          IS_BRANCH: ${{ steps.app_src.outputs.is_branch }}
+          BUMP: ${{ inputs.bump }}
+          VER_OVERRIDE: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$IS_BRANCH" != "true" ] && [ "$DRY_RUN" != "true" ] && { [ "$BUMP" != "none" ] || [ -n "$VER_OVERRIDE" ]; }; then
+            echo "::error::Cannot commit a version bump to detached ref '${{ steps.comp.outputs.source_ref }}'. Pass a branch name or use bump=none."
+            exit 1
+          fi
+          ARGS=(bump-version --component "${{ inputs.component }}" --bump "$BUMP" --github-output "$GITHUB_OUTPUT")
+          if [ -n "$VER_OVERRIDE" ]; then
+            ARGS+=(--version "$VER_OVERRIDE")
+          fi
+          node release/release_tool.js "${ARGS[@]}"
+
+      - name: Run target app test suite
+        if: steps.comp.outputs.external_stamp != 'true' && steps.comp.outputs.test_command != ''
+        working-directory: ${{ steps.comp.outputs.repo_key }}
+        run: ${{ steps.comp.outputs.test_command }}
+
+      - name: Run idrive-apps host & x86 Docker tests
+        if: steps.comp.outputs.external_stamp == 'true' && steps.comp.outputs.repo_key == 'idrive-apps'
+        run: |
+          git -C idrive-apps fetch --unshallow --tags 2>/dev/null || git -C idrive-apps fetch --tags
+          node idrive-apps/release/release.js versions waze-on-cluster@0.13.0
+          make -C idrive-apps/native/waze-on-cluster test
+          node idrive-apps/apps/robertn_waze_cluster/tools/test_control.js
+          node idrive-apps/apps/robertn_waze_cluster/tools/test_page.js
+          node idrive-apps/apps/robertn_waze_cluster/tools/test_profiles.js
+          node idrive-apps/apps/robertn_waze_cluster/tools/test_i18n.js
+          make -C idrive-apps/native/waze-on-cluster test-x86
+
+      - name: Build & verify MGU Store package (incl. ES2017 syntax gate)
+        env:
+          ONLY_ARG: ${{ steps.comp.outputs.only_arg }}
+          EXTERNAL_STAMP: ${{ steps.comp.outputs.external_stamp }}
+          NEW_VER: ${{ steps.ver.outputs.new_version }}
+        run: |
+          set -euo pipefail
+          BUILD_ARGS=(--only "$ONLY_ARG")
+          if [ "$EXTERNAL_STAMP" != "true" ] && [ -n "$NEW_VER" ]; then
+            BUILD_ARGS+=(--expected-version "$NEW_VER")
+          fi
+          node release/build_catalog.js "${BUILD_ARGS[@]}"
+          rm -rf dist
+
+      - name: Commit & push version bump, update mgu-apps submodule, and prepare publish
+        id: finalize
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          CHANNEL: ${{ inputs.channel }}
+          COMPONENT: ${{ inputs.component }}
+          REPO_KEY: ${{ steps.comp.outputs.repo_key }}
+          SOURCE_REF: ${{ steps.comp.outputs.source_ref }}
+          EXTERNAL_STAMP: ${{ steps.comp.outputs.external_stamp }}
+          ONLY_ARG: ${{ steps.comp.outputs.only_arg }}
+          OLD_VER: ${{ steps.ver.outputs.old_version }}
+          NEW_VER: ${{ steps.ver.outputs.new_version }}
+          VER_CHANGED: ${{ steps.ver.outputs.changed }}
+          VER_FILES_JSON: ${{ steps.ver.outputs.changed_files }}
+        run: |
+          set -euo pipefail
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Dry Run Passed: \`$COMPONENT\` (\`$CHANNEL\`)"
+              echo "- Repo: \`$REPO_KEY\` @ \`$SOURCE_REF\` (\`${{ steps.app_src.outputs.base_sha }}\`)"
+              if [ "$EXTERNAL_STAMP" != "true" ]; then
+                echo "- Version: \`$OLD_VER\` -> \`$NEW_VER\` (not pushed)"
+              fi
+              echo "- Full test suite + MGU Store packaging + ES2017 syntax gate passed."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # 1. Push version-bump commit to the app repo if version changed
+          if [ "$EXTERNAL_STAMP" != "true" ] && [ "$VER_CHANGED" = "true" ]; then
+            node -e '
+              const cp = require("child_process");
+              const files = JSON.parse(process.env.VER_FILES_JSON || "[]");
+              cp.execFileSync("git", ["-C", process.env.REPO_KEY, "add", ...files], { stdio: "inherit" });
+            '
+            git -C "$REPO_KEY" commit -m "chore(${COMPONENT}): bump version to ${NEW_VER}"
+            git -C "$REPO_KEY" push origin "HEAD:refs/heads/${SOURCE_REF}"
+          fi
+
+          # On stable release channel, also tag the app repo if not already tagged
+          if [ "$CHANNEL" = "release" ] && [ "$EXTERNAL_STAMP" != "true" ] && [ -n "$NEW_VER" ]; then
+            APP_TAG="${COMPONENT}@${NEW_VER}"
+            if ! git -C "$REPO_KEY" ls-remote --tags origin "refs/tags/${APP_TAG}" | grep -q .; then
+              git -C "$REPO_KEY" tag -a "$APP_TAG" -m "Release ${COMPONENT}@${NEW_VER}"
+              git -C "$REPO_KEY" push origin "refs/tags/${APP_TAG}"
+            fi
+          fi
+
+          APP_NEW_SHA=$(git -C "$REPO_KEY" rev-parse HEAD)
+
+          # 2. Update submodule pointer in chyiz/mgu-apps using GITHUB_TOKEN (suppresses duplicate on:push runs)
+          TARGET_BRANCH=$([ "$CHANNEL" = "release" ] && echo "main" || echo "develop")
+          git add "$REPO_KEY"
+          if ! git diff --cached --quiet; then
+            if [ "$EXTERNAL_STAMP" = "true" ]; then
+              MSG="chore: update ${COMPONENT} on ${TARGET_BRANCH}"
+            elif [ "$CHANNEL" = "release" ]; then
+              MSG="chore: release ${COMPONENT}@${NEW_VER}"
+            else
+              MSG="chore: bump ${COMPONENT} to v${NEW_VER} on develop"
+            fi
+            git commit -m "$MSG"
+            git push origin "HEAD:refs/heads/${TARGET_BRANCH}"
+          fi
+
+          STORE_SHA=$(git rev-parse HEAD)
+
+          if [ "$CHANNEL" = "release" ]; then
+            if [ "$EXTERNAL_STAMP" = "true" ]; then
+              echo "::error::Release channel per-app tagging is not supported for external-stamp repo '$COMPONENT'."
+              exit 1
+            fi
+            PUB_TAG="${COMPONENT}@${NEW_VER}"
+            if git ls-remote --tags origin "refs/tags/${PUB_TAG}" | grep -q .; then
+              if [ "${{ inputs.bump }}" != "none" ]; then
+                echo "::error::Tag '${PUB_TAG}' already exists on origin. Use bump=patch/minor/major or explicit newer version."
+                exit 1
+              fi
+            else
+              git tag -a "$PUB_TAG" -m "Release ${PUB_TAG}" "$STORE_SHA"
+              git push origin "refs/tags/${PUB_TAG}"
+            fi
+            echo "publish_mode=release" >> "$GITHUB_OUTPUT"
+            echo "publish_tag=$PUB_TAG" >> "$GITHUB_OUTPUT"
+            echo "publish_expected_version=$NEW_VER" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish_mode=develop" >> "$GITHUB_OUTPUT"
+            echo "publish_tag=catalog-develop" >> "$GITHUB_OUTPUT"
+            echo "publish_expected_version=" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "should_publish=true" >> "$GITHUB_OUTPUT"
+          echo "publish_ref=$STORE_SHA" >> "$GITHUB_OUTPUT"
+          echo "publish_only=$ONLY_ARG" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Released \`$COMPONENT\` to \`$CHANNEL\`"
+            if [ "$EXTERNAL_STAMP" != "true" ]; then
+              echo "- Version: \`$OLD_VER\` -> \`$NEW_VER\`"
+            fi
+            echo "- App repo (\`$REPO_KEY\` @ \`$SOURCE_REF\`): \`${APP_NEW_SHA}\`"
+            echo "- Store repo (\`$TARGET_BRANCH\`): \`${STORE_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: release_component
+    if: needs.release_component.outputs.should_publish == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      ref: ${{ needs.release_component.outputs.publish_ref }}
+      mode: ${{ needs.release_component.outputs.publish_mode }}
+      tag: ${{ needs.release_component.outputs.publish_tag }}
+      only: ${{ needs.release_component.outputs.publish_only }}
+      expected_version: ${{ needs.release_component.outputs.publish_expected_version }}
+      all_changed: false
