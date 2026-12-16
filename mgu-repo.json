@@ -1,44 +1,102 @@
 {
   "schema": 1,
+  "repos": {
+    "idrive7-cluster-plus": {
+      "repo": "chyiz/idrive7-cluster-plus",
+      "usesKit": false,
+      "kitPath": "vendor/mgu-kit",
+      "defaultBranch": {
+        "develop": "develop",
+        "release": "main"
+      },
+      "test": "python3 scripts/mgu_build.py --stub-sdk cluster_metrics && node test/run_tests.js && rm -rf dist oap-sdk",
+      "components": ["cluster_metrics"]
+    },
+    "idrive7-hybrid-capture": {
+      "repo": "chyiz/idrive7-hybrid-capture",
+      "usesKit": false,
+      "kitPath": "vendor/mgu-kit",
+      "defaultBranch": {
+        "develop": "main",
+        "release": "main"
+      },
+      "test": "python3 vendor/cauliflowermossgrape-idrive7-apps/kit/tools/build.py --stub-sdk hybrid_capture && node test/run_tests.js && rm -rf dist oap-sdk",
+      "components": ["hybrid_capture"]
+    },
+    "mgu-localsend": {
+      "repo": "chyiz/mgu-localsend",
+      "usesKit": false,
+      "kitPath": "vendor/mgu-kit",
+      "goVersionFile": "daemon/go.mod",
+      "defaultBranch": {
+        "develop": "main",
+        "release": "main"
+      },
+      "test": "go -C daemon test -v -race ./... && node test/run_tests.js",
+      "components": ["mgu-localsend", "localsend"]
+    },
+    "idrive7-dashcam-sender": {
+      "repo": "chyiz/idrive7-dashcam-sender",
+      "usesKit": false,
+      "kitPath": "vendor/mgu-kit",
+      "defaultBranch": {
+        "develop": "develop",
+        "release": "main"
+      },
+      "test": "python3 scripts/build_app.py --stub-sdk dashcam_sender && node test/run_tests.js && rm -rf dist oap-sdk",
+      "components": ["dashcam_sender"]
+    },
+    "idrive-apps": {
+      "repo": "chyiz/idrive-apps",
+      "usesKit": false,
+      "externalStamp": true,
+      "defaultBranch": {
+        "develop": "operation-mode",
+        "release": "operation-mode"
+      },
+      "components": ["waze-on-cluster", "robertn_waze_cluster"]
+    }
+  },
   "components": [
     {
       "id": "cluster_metrics",
       "kind": "app",
+      "repo": "idrive7-cluster-plus",
       "path": "idrive7-cluster-plus/apps/cluster_metrics",
       "manifest": "app.json",
+      "versionFiles": ["apps/cluster_metrics/app.json", "package.json"],
       "icon": "icon.png",
       "mguHmi": ["ID7"],
-      "requires": {
-        "cluster-render": "0.4.0"
-      },
       "uninstallable": true,
       "build": {
         "python": "idrive7-cluster-plus/scripts/mgu_build.py",
         "args": ["{id}"],
-        "sdk": "idrive7-cluster-plus/oap-sdk",
         "output": "idrive7-cluster-plus/dist/{id}@{version}.tgz"
       }
     },
     {
       "id": "hybrid_capture",
       "kind": "app",
+      "repo": "idrive7-hybrid-capture",
       "path": "idrive7-hybrid-capture/apps/hybrid_capture",
       "manifest": "app.json",
+      "versionFiles": ["apps/hybrid_capture/app.json", "package.json"],
       "icon": "icon.png",
       "mguHmi": ["ID7"],
       "uninstallable": true,
       "build": {
         "python": "idrive7-hybrid-capture/vendor/cauliflowermossgrape-idrive7-apps/kit/tools/build.py",
         "args": ["{id}"],
-        "sdk": "idrive7-hybrid-capture/oap-sdk",
         "output": "idrive7-hybrid-capture/dist/{id}@{version}.tgz"
       }
     },
     {
       "id": "mgu-localsend",
       "kind": "tool",
+      "repo": "mgu-localsend",
       "path": "mgu-localsend/daemon",
       "manifest": "component.json",
+      "versionFiles": ["daemon/component.json"],
       "mguHmi": ["ID7", "ID8"],
       "mguProvides": "localsend",
       "optional": true,
@@ -51,33 +109,32 @@
     {
       "id": "localsend",
       "kind": "app",
+      "repo": "mgu-localsend",
       "path": "mgu-localsend/apps/localsend",
       "manifest": "app.json",
+      "versionFiles": ["apps/localsend/app.json", "package.json"],
       "icon": "icon.png",
       "mguHmi": ["ID7"],
-      "requires": {
-        "mgu-localsend": "0.2.0"
-      },
       "uninstallable": true,
       "build": {
         "python": "mgu-localsend/scripts/build_app.py",
         "args": ["{id}"],
-        "sdk": "mgu-localsend/oap-sdk",
         "output": "mgu-localsend/dist/{id}@{version}.tgz"
       }
     },
     {
       "id": "dashcam_sender",
       "kind": "app",
+      "repo": "idrive7-dashcam-sender",
       "path": "idrive7-dashcam-sender/apps/dashcam_sender",
       "manifest": "app.json",
+      "versionFiles": ["apps/dashcam_sender/app.json", "package.json"],
       "icon": "icon.png",
       "mguHmi": ["ID7"],
       "uninstallable": true,
       "build": {
         "python": "idrive7-dashcam-sender/scripts/build_app.py",
         "args": ["{id}"],
-        "sdk": "idrive7-dashcam-sender/oap-sdk",
         "output": "idrive7-dashcam-sender/dist/{id}@{version}.tgz"
       }
     }

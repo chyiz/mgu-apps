@@ -300,6 +300,114 @@ test('rejects missing --merge-catalog path', () => {
     assert(/--merge-catalog file not found/.test(res.stderr), res.stderr);
 });
 
+test('--expected-version accepts exact manifest version and rejects mismatch', () => {
+    const cmVer = JSON.parse(fs.readFileSync(path.join(ROOT, 'idrive7-cluster-plus', 'apps', 'cluster_metrics', 'app.json'), 'utf8')).version;
+    const outOk = path.join(tmpRoot, 'exp-ver-ok');
+    const okRes = runBuild(['--out', outOk, '--only', 'cluster_metrics', '--expected-version', cmVer]);
+    assert.strictEqual(okRes.status, 0, okRes.stderr || okRes.stdout);
+
+    const outBad = path.join(tmpRoot, 'exp-ver-bad');
+    const badRes = runBuild(['--out', outBad, '--only', 'cluster_metrics', '--expected-version', '99.99.99']);
+    assert.notStrictEqual(badRes.status, 0);
+    assert(/manifest version .* !== expected version 99\.99\.99/.test(badRes.stderr), badRes.stderr);
+});
+
+test('--strict-only --merge-catalog builds only requested component and preserves external entries', () => {
+    const prevPath = path.join(tmpRoot, 'prev-strict.json');
+    const externalEntry = {
+        id: 'external_demo',
+        kind: 'app',
+        title: 'External Demo',
+        description: 'Preserved from another release',
+        author: 'chyiz',
+        version: '1.2.3',
+        artifact: { name: 'external_demo@1.2.3.tgz', size: 42, sha256: 'deadbeef', url: 'https://example.test/ext.tgz' },
+    };
+    fs.writeFileSync(prevPath, JSON.stringify({ schema: 2, components: [externalEntry] }, null, 2));
+
+    const outDir = path.join(tmpRoot, 'strict-only');
+    const res = runBuild([
+        '--out', outDir,
+        '--only', 'cluster_metrics',
+        '--strict-only',
+        '--merge-catalog', prevPath,
+        '--base-url', 'https://example.test/rel',
+    ]);
+    assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+
+    const files = fs.readdirSync(outDir);
+    assert(files.some((f) => /^cluster_metrics@.*\.tgz$/.test(f)));
+    assert(!files.some((f) => f.startsWith('hybrid_capture') || f.startsWith('localsend') || f.startsWith('dashcam_sender')));
+
+    const cat = JSON.parse(fs.readFileSync(path.join(outDir, 'catalog.json'), 'utf8'));
+    assert.deepStrictEqual(cat.components.map((c) => c.id), ['cluster_metrics', 'external_demo']);
+    assert.deepStrictEqual(cat.components[1], externalEntry);
+});
+
+test('check_es2017 rejects ES2018+/Node 10+ syntax and ignores strings, comments, and regexes', () => {
+    const { checkSource } = require('./check_es2017');
+    assert.deepStrictEqual(
+        checkSource(`
+            'use strict';
+            // a?.b ?? c  catch {}
+            const s = "x?.y ?? 1_000";
+            const t = \`hello \${1 + 2} ?. ??\`;
+            const re = /(foo)?.bar\\?\\?/g;
+            async function ok(a) { try { return await a; } catch (e) { return null; } }
+        `, 'good.js'),
+        []
+    );
+    assert(checkSource('const x = a?.b;', 'optchain.js').length > 0);
+    assert(checkSource('const x = a ?? b;', 'nullish.js').length > 0);
+    assert(checkSource('try { foo(); } catch { bar(); }', 'catch.js').length > 0);
+    assert(checkSource('const n = 1_000;', 'numsep.js').length > 0);
+    assert(checkSource('Promise.resolve().finally(() => {});', 'finally.js').length > 0);
+    assert(checkSource('const r = /\\p{L}+/u;', 'unicode.js').length > 0);
+});
+
+test('release_tool.js detect-changes, resolve-component, bump-version, and list-kit-repos work', () => {
+    const tool = path.join(__dirname, 'release_tool.js');
+    const runTool = (args) => {
+        const r = spawnSync(process.execPath, [tool, ...args], { cwd: ROOT, encoding: 'utf8' });
+        assert.strictEqual(r.status, 0, r.stderr || r.stdout);
+        return JSON.parse(r.stdout);
+    };
+
+    // 1. detect-changes on single submodule
+    const chg = runTool(['detect-changes', '--mode', 'test', '--files', 'idrive7-cluster-plus']);
+    assert.strictEqual(chg.all, 'false');
+    assert.strictEqual(chg.only, 'cluster_metrics');
+    assert.strictEqual(chg.release_tools, 'false');
+    const mat = JSON.parse(chg.matrix);
+    assert.deepStrictEqual(mat.map((m) => m.repoKey), ['idrive7-cluster-plus']);
+
+    // 2. detect-changes ignores README-only edits
+    const docChg = runTool(['detect-changes', '--mode', 'release', '--files', 'README.md']);
+    assert.strictEqual(docChg.any_app, 'false');
+
+    // 3. resolve-component
+    const resCm = runTool(['resolve-component', '--component', 'cluster_metrics', '--channel', 'develop']);
+    assert.strictEqual(resCm.repo_key, 'idrive7-cluster-plus');
+    assert.strictEqual(resCm.source_ref, 'develop');
+    const resRel = runTool(['resolve-component', '--component', 'cluster_metrics', '--channel', 'release']);
+    assert.strictEqual(resRel.source_ref, 'main');
+
+    // 4. bump-version in isolated temp repo dir
+    const fakeRepo = path.join(tmpRoot, 'fake-cm');
+    fs.mkdirSync(path.join(fakeRepo, 'apps', 'cluster_metrics'), { recursive: true });
+    fs.writeFileSync(path.join(fakeRepo, 'apps', 'cluster_metrics', 'app.json'), '{\n  "id": "cluster_metrics",\n  "version": "0.9.29"\n}\n');
+    fs.writeFileSync(path.join(fakeRepo, 'package.json'), '{\n  "name": "idrive7-cluster-plus",\n  "version": "0.9.29"\n}\n');
+    const bumped = runTool(['bump-version', '--component', 'cluster_metrics', '--bump', 'patch', '--repo-dir', fakeRepo]);
+    assert.strictEqual(bumped.old_version, '0.9.29');
+    assert.strictEqual(bumped.new_version, '0.9.30');
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(fakeRepo, 'apps', 'cluster_metrics', 'app.json'), 'utf8')).version, '0.9.30');
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(fakeRepo, 'package.json'), 'utf8')).version, '0.9.30');
+
+    // 5. list-kit-repos runs cleanly
+    const kitList = runTool(['list-kit-repos', '--targets', 'all', '--channel', 'develop']);
+    assert(Array.isArray(JSON.parse(kitList.matrix)));
+});
+
 // Verify submodules remain clean after builds
 const gitStatus = execFileSync('git', ['status', '--porcelain'], { cwd: ROOT, encoding: 'utf8' });
 assert(!gitStatus.includes('m idrive7-') && !gitStatus.includes('m mgu-localsend'), `submodules left dirty:\n${gitStatus}`);

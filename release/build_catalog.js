@@ -10,7 +10,8 @@
  *
  * Usage:
  *   node release/build_catalog.js [--out dist] [--base-url https://github.com/<owner>/<repo>/releases/download/<tag>]
- *                                 [--only id1,id2] [--merge-catalog path/to/existing-catalog.json]
+ *                                 [--only id1,id2] [--expected-version x.y.z] [--strict-only]
+ *                                 [--merge-catalog path/to/existing-catalog.json]
  */
 
 const fs = require('fs');
@@ -18,6 +19,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
+const { checkSource } = require('./check_es2017');
 
 const ROOT = path.resolve(__dirname, '..');
 const IDRIVE_APP_IDS = ['robertn_waze_cluster', 'waze-on-cluster'];
@@ -36,6 +38,8 @@ function parseArgs(argv) {
         baseUrl: '',
         author: 'chyiz',
         only: null,
+        expectedVersion: '',
+        strictOnly: false,
         mergeCatalog: '',
     };
     const onlyItems = [];
@@ -43,6 +47,8 @@ function parseArgs(argv) {
         if (argv[i] === '--out' && argv[i + 1]) opts.outDir = path.resolve(argv[++i]);
         else if (argv[i] === '--base-url' && argv[i + 1]) opts.baseUrl = argv[++i].replace(/\/+$/, '');
         else if (argv[i] === '--author' && argv[i + 1]) opts.author = argv[++i];
+        else if (argv[i] === '--expected-version' && argv[i + 1]) opts.expectedVersion = argv[++i].trim();
+        else if (argv[i] === '--strict-only') opts.strictOnly = true;
         else if (argv[i] === '--only' && argv[i + 1]) {
             for (const part of argv[++i].split(',')) {
                 const trimmed = part.trim();
@@ -59,6 +65,12 @@ function parseArgs(argv) {
             throw new Error('--only requires at least one component id');
         }
         opts.only = new Set(onlyItems);
+    }
+    if (opts.expectedVersion) {
+        if (!opts.only || opts.only.size !== 1) {
+            throw new Error('--expected-version requires --only with exactly 1 component id');
+        }
+        opts.strictOnly = true;
     }
     return opts;
 }
@@ -121,6 +133,16 @@ function verifyPackage(tgzPath, expectedId, expectedVersion) {
     }
     if (!pkg.oapAppSettings || !pkg.oapAppSettings.someipManifest) {
         throw new Error(`${path.basename(tgzPath)} package.json is missing oapAppSettings.someipManifest`);
+    }
+
+    // Node 8.16.2 (ES2017) syntax & runtime-API gate across all bundled app JS files
+    const jsEntries = lines.filter((l) => l.endsWith('.js') && !l.includes('node_modules/'));
+    for (const entry of jsEntries) {
+        const jsSrc = execFileSync('tar', ['-xOzf', tgzPath, entry], { encoding: 'utf8' });
+        const errs = checkSource(jsSrc, `${path.basename(tgzPath)}:${entry}`);
+        if (errs.length > 0) {
+            throw new Error(`Node 8.16.2 (ES2017) check failed:\n  ${errs.join('\n  ')}`);
+        }
     }
 }
 
@@ -196,6 +218,7 @@ function main() {
     }
 
     const catalogComponents = [];
+    const handledIds = new Set();
     let builtCount = 0;
     let carriedCount = 0;
 
@@ -205,11 +228,12 @@ function main() {
         }
         const id = rc.id;
         const explicitlySelected = !opts.only || opts.only.has(id);
-        const missingFromMerge = Boolean(existing && !existing.byId.has(id));
+        const missingFromMerge = Boolean(!opts.strictOnly && existing && !existing.byId.has(id));
         if (!explicitlySelected && !missingFromMerge) {
-            if (existing) {
+            if (existing && existing.byId.has(id)) {
                 const prevEntry = existing.byId.get(id);
                 catalogComponents.push(prevEntry);
+                handledIds.add(id);
                 carriedCount++;
                 console.log(`Carried over ${id}@${prevEntry.version} from existing catalog`);
             }
@@ -227,6 +251,9 @@ function main() {
         }
         const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
         const version = manifest.version;
+        if (opts.expectedVersion && version !== opts.expectedVersion) {
+            throw new Error(`${id}: manifest version ${version} !== expected version ${opts.expectedVersion}`);
+        }
         const vars = { id, version, dir: rc.path };
 
         if (rc.kind === 'tool') {
@@ -274,6 +301,7 @@ function main() {
             const requires = rc.requires || manifest.requires;
             if (requires && Object.keys(requires).length > 0) entry.requires = requires;
             catalogComponents.push(entry);
+            handledIds.add(id);
             builtCount++;
             continue;
         }
@@ -350,12 +378,13 @@ function main() {
             entry.iconSha256 = iconSha256;
         }
         catalogComponents.push(entry);
+        handledIds.add(id);
         builtCount++;
     }
 
     if (hasIdriveApps) {
         const idriveSelected = !opts.only || opts.only.has('idrive-apps') || IDRIVE_APP_IDS.some((id) => opts.only.has(id));
-        const idriveMissingFromMerge = Boolean(existing && IDRIVE_APP_IDS.some((id) => !existing.byId.has(id)));
+        const idriveMissingFromMerge = Boolean(!opts.strictOnly && existing && IDRIVE_APP_IDS.some((id) => !existing.byId.has(id)));
         if (idriveSelected || idriveMissingFromMerge) {
             if (!idriveSelected && idriveMissingFromMerge) {
                 console.log('idrive-apps component(s) missing from --merge-catalog; building idrive-apps');
@@ -407,6 +436,7 @@ function main() {
                         }),
                     });
                     catalogComponents.push(merged);
+                    handledIds.add(merged.id);
                     builtCount++;
                 }
             } finally {
@@ -414,11 +444,24 @@ function main() {
             }
         } else if (existing) {
             for (const id of IDRIVE_APP_IDS) {
+                if (!existing.byId.has(id)) continue;
                 const prevEntry = existing.byId.get(id);
                 catalogComponents.push(prevEntry);
+                handledIds.add(id);
                 carriedCount++;
                 console.log(`Carried over ${id}@${prevEntry.version} from existing catalog`);
             }
+        }
+    }
+
+    // Carry over any additional entries from --merge-catalog not declared on this branch
+    if (existing) {
+        for (const prevEntry of existing.doc.components) {
+            if (!prevEntry || !prevEntry.id || handledIds.has(prevEntry.id)) continue;
+            catalogComponents.push(prevEntry);
+            handledIds.add(prevEntry.id);
+            carriedCount++;
+            console.log(`Preserved external ${prevEntry.id}@${prevEntry.version} from existing catalog`);
         }
     }
 
