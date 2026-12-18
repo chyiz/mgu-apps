@@ -16,6 +16,7 @@ const repoDoc = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'ut
 const hasHybrid = repoDoc.components.some((c) => c.id === 'hybrid_capture');
 const hasLocalSend = repoDoc.components.some((c) => c.id === 'mgu-localsend') && repoDoc.components.some((c) => c.id === 'localsend');
 const hasDashcamSender = repoDoc.components.some((c) => c.id === 'dashcam_sender');
+const hasPictureFrame = repoDoc.components.some((c) => c.id === 'picture_frame');
 const hasIdrive = fs.existsSync(path.join(ROOT, 'idrive-apps', 'release', 'release.js'));
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mgu-build-catalog-test-'));
@@ -133,6 +134,21 @@ test('--only cluster_metrics --merge-catalog carries over untouched entries bit-
             iconSha256: 'keep-ds-icon-sha',
         });
     }
+    if (hasPictureFrame) {
+        prevComponents.push({
+            id: 'picture_frame',
+            kind: 'app',
+            title: 'Picture Frame',
+            description: 'Keep picture frame',
+            author: 'chyiz',
+            version: '0.1.0',
+            artifact: { name: 'picture_frame@0.1.0.tgz', size: 5555, sha256: 'keep-pf-sha', url: 'https://keep/pf.tgz' },
+            uninstallable: true,
+            mguHmi: ['ID7'],
+            icon: 'picture_frame.png',
+            iconSha256: 'keep-pf-icon-sha',
+        });
+    }
     if (hasIdrive) {
         prevComponents.push(
             {
@@ -197,6 +213,10 @@ test('--only cluster_metrics --merge-catalog carries over untouched entries bit-
         assert.deepStrictEqual(byId.get('dashcam_sender'), prevComponents.find((c) => c.id === 'dashcam_sender'));
         assert.strictEqual(store.apps.dashcam_sender.iconSha256, 'keep-ds-icon-sha');
     }
+    if (hasPictureFrame) {
+        assert.deepStrictEqual(byId.get('picture_frame'), prevComponents.find((c) => c.id === 'picture_frame'));
+        assert.strictEqual(store.apps.picture_frame.iconSha256, 'keep-pf-icon-sha');
+    }
     if (hasIdrive) {
         assert.deepStrictEqual(byId.get('robertn_waze_cluster'), prevComponents.find((c) => c.id === 'robertn_waze_cluster'));
         assert.deepStrictEqual(byId.get('waze-on-cluster'), prevComponents.find((c) => c.id === 'waze-on-cluster'));
@@ -218,6 +238,11 @@ if (hasHybrid) {
         if (hasDashcamSender) {
             prevComponents.push(
                 { id: 'dashcam_sender', kind: 'app', title: 'Dashcam Sender', description: 'd', author: 'chyiz', version: '0.1.0', artifact: { name: 'ds.tgz', size: 1, sha256: 's', url: 'u' } }
+            );
+        }
+        if (hasPictureFrame) {
+            prevComponents.push(
+                { id: 'picture_frame', kind: 'app', title: 'Picture Frame', description: 'd', author: 'chyiz', version: '0.1.0', artifact: { name: 'pf.tgz', size: 1, sha256: 's', url: 'u' } }
             );
         }
         if (hasIdrive) {
@@ -286,6 +311,28 @@ if (hasDashcamSender) {
     });
 }
 
+if (hasPictureFrame) {
+    test('--only picture_frame builds standalone app with optional LocalSend and keeps submodule clean', () => {
+        const outDir = path.join(tmpRoot, 'only-pf');
+        const res = runBuild(['--out', outDir, '--only', 'picture_frame', '--base-url', 'https://example.test/dev']);
+        assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+
+        const files = fs.readdirSync(outDir).sort();
+        assert(files.some((f) => /^picture_frame@.*\.tgz$/.test(f)), `expected picture_frame tgz in ${files}`);
+        assert(files.includes('picture_frame.png'), `expected picture_frame.png in ${files}`);
+
+        const cat = JSON.parse(fs.readFileSync(path.join(outDir, 'catalog.json'), 'utf8'));
+        assert.deepStrictEqual(cat.components.map((c) => c.id), ['picture_frame']);
+        const app = cat.components[0];
+        assert.strictEqual(app.kind, 'app');
+        assert.strictEqual(app.requires, undefined, 'mgu-localsend should remain optional for picture_frame');
+        assert.deepStrictEqual(app.mguHmi, ['ID7']);
+
+        const store = JSON.parse(fs.readFileSync(path.join(outDir, 'mgu-store.json'), 'utf8'));
+        assert.deepStrictEqual(Object.keys(store.apps), ['picture_frame']);
+    });
+}
+
 test('rejects unknown --only target', () => {
     const outDir = path.join(tmpRoot, 'bad-only');
     const res = runBuild(['--out', outDir, '--only', 'nonexistent_app']);
@@ -337,7 +384,7 @@ test('--strict-only --merge-catalog builds only requested component and preserve
 
     const files = fs.readdirSync(outDir);
     assert(files.some((f) => /^cluster_metrics@.*\.tgz$/.test(f)));
-    assert(!files.some((f) => f.startsWith('hybrid_capture') || f.startsWith('localsend') || f.startsWith('dashcam_sender')));
+    assert(!files.some((f) => f.startsWith('hybrid_capture') || f.startsWith('localsend') || f.startsWith('dashcam_sender') || f.startsWith('picture_frame')));
 
     const cat = JSON.parse(fs.readFileSync(path.join(outDir, 'catalog.json'), 'utf8'));
     assert.deepStrictEqual(cat.components.map((c) => c.id), ['cluster_metrics', 'external_demo']);
