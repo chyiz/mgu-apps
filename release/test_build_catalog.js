@@ -249,6 +249,7 @@ if (hasLocalSend) {
         assert(files.some((f) => /^localsend@.*\.tgz$/.test(f)), `expected localsend tgz in ${files}`);
         assert(files.includes('localsend.png'), `expected localsend.png in ${files}`);
 
+        const lsManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-localsend', 'apps', 'localsend', 'app.json'), 'utf8'));
         const cat = JSON.parse(fs.readFileSync(path.join(outDir, 'catalog.json'), 'utf8'));
         assert.deepStrictEqual(cat.components.map((c) => c.id), ['mgu-localsend', 'localsend']);
         const tool = cat.components[0];
@@ -257,7 +258,7 @@ if (hasLocalSend) {
         assert.strictEqual(tool.mguProvides, 'localsend');
         assert.strictEqual(tool.optional, true);
         assert.strictEqual(app.kind, 'app');
-        assert.deepStrictEqual(app.requires, { 'mgu-localsend': tool.version });
+        assert.deepStrictEqual(app.requires, lsManifest.requires);
 
         const store = JSON.parse(fs.readFileSync(path.join(outDir, 'mgu-store.json'), 'utf8'));
         assert.deepStrictEqual(Object.keys(store.apps), ['localsend']);
