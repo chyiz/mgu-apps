@@ -88,7 +88,10 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ "$EVENT_NAME" = "workflow_call" ]; then
+          # Note: when invoked via workflow_call from a workflow_dispatch caller
+          # (release-component.yml / rollout-kit.yml), github.event_name remains
+          # "workflow_dispatch", so detect reusable-call mode by its required inputs.
+          if [ "$EVENT_NAME" = "workflow_call" ] || { [ -n "$IN_REF" ] && [ -n "$IN_MODE" ] && [ -n "$IN_TAG" ]; }; then
             MODE="$IN_MODE"
             TAG="$IN_TAG"
             TARGET_REF="$IN_REF"
