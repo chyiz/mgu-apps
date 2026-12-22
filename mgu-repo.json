@@ -11,6 +11,29 @@
       },
       "test": "npm run upstream:verify && npm run build && npm test && rm -rf dist oap-sdk",
       "components": ["cluster_metrics"]
+    },
+    "mgu-localsend": {
+      "repo": "chyiz/mgu-localsend",
+      "usesKit": true,
+      "kitPath": "vendor/mgu-kit",
+      "goVersionFile": "daemon/go.mod",
+      "defaultBranch": {
+        "develop": "main",
+        "release": "main"
+      },
+      "test": "go -C daemon test -v -race ./... && node test/run_tests.js",
+      "components": ["mgu-localsend", "localsend"]
+    },
+    "idrive7-dashcam-sender": {
+      "repo": "chyiz/idrive7-dashcam-sender",
+      "usesKit": true,
+      "kitPath": "vendor/mgu-kit",
+      "defaultBranch": {
+        "develop": "develop",
+        "release": "main"
+      },
+      "test": "npm run build && npm test && rm -rf dist oap-sdk",
+      "components": ["dashcam_sender"]
     }
   },
   "components": [
@@ -28,6 +51,54 @@
         "python": "idrive7-cluster-plus/scripts/mgu_build.py",
         "args": ["{id}"],
         "output": "idrive7-cluster-plus/dist/{id}@{version}.tgz"
+      }
+    },
+    {
+      "id": "mgu-localsend",
+      "kind": "tool",
+      "repo": "mgu-localsend",
+      "path": "mgu-localsend/daemon",
+      "manifest": "component.json",
+      "versionFiles": ["daemon/component.json"],
+      "mguHmi": ["ID7", "ID8"],
+      "mguProvides": "localsend",
+      "optional": true,
+      "uninstallable": true,
+      "build": {
+        "node": "mgu-localsend/scripts/pack_tool.js",
+        "output": "mgu-localsend/dist/{id}@{version}.tgz"
+      }
+    },
+    {
+      "id": "localsend",
+      "kind": "app",
+      "repo": "mgu-localsend",
+      "path": "mgu-localsend/apps/localsend",
+      "manifest": "app.json",
+      "versionFiles": ["apps/localsend/app.json", "package.json"],
+      "icon": "icon.png",
+      "mguHmi": ["ID7"],
+      "uninstallable": true,
+      "build": {
+        "python": "mgu-localsend/scripts/build_app.py",
+        "args": ["{id}"],
+        "output": "mgu-localsend/dist/{id}@{version}.tgz"
+      }
+    },
+    {
+      "id": "dashcam_sender",
+      "kind": "app",
+      "repo": "idrive7-dashcam-sender",
+      "path": "idrive7-dashcam-sender/apps/dashcam_sender",
+      "manifest": "app.json",
+      "versionFiles": ["apps/dashcam_sender/app.json", "package.json"],
+      "icon": "icon.png",
+      "mguHmi": ["ID7"],
+      "uninstallable": true,
+      "build": {
+        "python": "idrive7-dashcam-sender/scripts/build_app.py",
+        "args": ["{id}"],
+        "output": "idrive7-dashcam-sender/dist/{id}@{version}.tgz"
       }
     }
   ]

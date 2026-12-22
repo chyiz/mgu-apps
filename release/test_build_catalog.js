@@ -265,7 +265,7 @@ if (hasLocalSend) {
 }
 
 if (hasDashcamSender) {
-    test('--only dashcam_sender builds standalone app with optional LocalSend and keeps submodule clean', () => {
+    test('--only dashcam_sender builds app, preserves manifest requires, and keeps submodule clean', () => {
         const outDir = path.join(tmpRoot, 'only-ds');
         const res = runBuild(['--out', outDir, '--only', 'dashcam_sender', '--base-url', 'https://example.test/dev']);
         assert.strictEqual(res.status, 0, res.stderr || res.stdout);
@@ -274,11 +274,12 @@ if (hasDashcamSender) {
         assert(files.some((f) => /^dashcam_sender@.*\.tgz$/.test(f)), `expected dashcam_sender tgz in ${files}`);
         assert(files.includes('dashcam_sender.png'), `expected dashcam_sender.png in ${files}`);
 
+        const dsManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'idrive7-dashcam-sender', 'apps', 'dashcam_sender', 'app.json'), 'utf8'));
         const cat = JSON.parse(fs.readFileSync(path.join(outDir, 'catalog.json'), 'utf8'));
         assert.deepStrictEqual(cat.components.map((c) => c.id), ['dashcam_sender']);
         const app = cat.components[0];
         assert.strictEqual(app.kind, 'app');
-        assert.strictEqual(app.requires, undefined, 'mgu-localsend should remain optional for dashcam_sender');
+        assert.deepStrictEqual(app.requires, dsManifest.requires);
         assert.deepStrictEqual(app.mguHmi, ['ID7']);
 
         const store = JSON.parse(fs.readFileSync(path.join(outDir, 'mgu-store.json'), 'utf8'));
