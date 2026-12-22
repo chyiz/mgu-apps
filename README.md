@@ -1,12 +1,6 @@
 # mgu-apps
 
-**[MGU Store](https://github.com/robertnisipeanu/mgu-store)** app repository (`chyiz/mgu-apps`) for BMW iDrive 7 (`MGU`) applications.
-
-## Included Apps
-
-| App | Target | Description |
-|---|---|---|
-| [**Cluster+**](https://github.com/chyiz/idrive7-cluster-plus) | `ID7` (`cluster-render >= 0.4.0`) | A **Stock+** instrument cluster & windshield HUD overlay that keeps BMW's native gauges while adding real-time efficiency, power/charging speed, active gear (`1–8`), hydraulic brake gauge, Oil/Coolant temps, HV battery `%`, right-wing Media/Trip/TPMS/Charging widgets, and HUD navigation. *(Work in progress)* |
+**[MGU Store](https://github.com/robertnisipeanu/mgu-store)** app repository (`chyiz/mgu-apps`) for BMW iDrive 7 (`MGU`) applications and services.
 
 ---
 
@@ -17,18 +11,30 @@
 1. Make sure **[MGU Store](https://github.com/robertnisipeanu/mgu-store)** is installed on your head unit and the car has internet access (Wi-Fi hotspot, phone tethering, or USB/LTE uplink).
 2. Open **MGU Store** on your iDrive screen and go to **Settings → Add source**.
 3. Enter `chyiz/mgu-apps` and choose **Releases** as the channel.
-4. Go to the **Store** tab (or tap **Settings → Check now**), select **Cluster+**, and tap **Install**.
+4. Go to the **Store** tab (or tap **Settings → Check now**), select the app you want (**MGU LocalSend**, **Dashcam Sender**, or **Cluster+**), and tap **Install**.
 
 > [!NOTE]
-> **Cluster+** requires **`cluster-render` (`>= 0.4.0`)**, which is available in MGU Store's built-in `robertnisipeanu/idrive-apps` source. Install `cluster-render` first if you don't already have it.
+> - **MGU LocalSend** and **Dashcam Sender** automatically install **MGU LocalSend Service** from this same `chyiz/mgu-apps` source.
+> - **Cluster+** requires **`cluster-render` (`>= 0.4.0`)**, which is available in MGU Store's built-in `robertnisipeanu/idrive-apps` source. Install `cluster-render` first if you don't already have it.
 
 ### Option B: Offline USB Stick
 
-1. Download the release files from this repository's GitHub Releases:
-   - `catalog.json` and `cluster_metrics.png` from the **`catalog`** release.
-   - `cluster_metrics@<version>.tgz` from the latest **`cluster_metrics@*`** release.
+1. Download the release files from this repository's [GitHub Releases](https://github.com/chyiz/mgu-apps/releases):
+   - `catalog.json` and the app icon `.png` file(s) from the **`catalog`** release.
+   - Each `<id>@<version>.tgz` package you want to install from its **`<id>@<version>`** release (for **MGU LocalSend** or **Dashcam Sender**, also include `mgu-localsend@<version>.tgz`).
 2. Place those files onto a FAT32/exFAT USB stick inside a folder named `mgu-repo/mgu-apps/`.
 3. Plug the USB stick into the car and install from **MGU Store → USB**.
+
+---
+
+## Included Apps & Services
+
+| Component | Kind | Target | Description |
+|---|---|---|---|
+| [**MGU LocalSend**](https://github.com/chyiz/mgu-localsend) | App (`localsend`) | `ID7` | Two-way local Wi-Fi file sharing between your phone or laptop and BMW iDrive 7 over car Wi-Fi or Wireless CarPlay — receive files into private storage, browse/send USB drive files, and copy received files to USB. |
+| [**MGU LocalSend Service**](https://github.com/chyiz/mgu-localsend) | Service (`mgu-localsend`) | `ID7`, `ID8` | On-demand LocalSend v2.2 wireless file transfer service shared by MGU LocalSend, Dashcam Sender, and other compatible iDrive apps. Starts only when needed and exits automatically when idle. |
+| [**Dashcam Sender**](https://github.com/chyiz/idrive7-dashcam-sender) | App (`dashcam_sender`) | `ID7` | Browse BMW Drive Recorder clips with live camera previews, play videos full-screen on iDrive, send single or multiple recordings wirelessly to your phone (original `.ts` or lossless MP4), and clean up clips. |
+| [**Cluster+**](https://github.com/chyiz/idrive7-cluster-plus) | App (`cluster_metrics`) | `ID7` (`cluster-render >= 0.4.0`) | A **Stock+** instrument cluster & windshield HUD overlay that keeps BMW's native gauges while adding real-time efficiency, power/charging speed, active gear (`1–8`), hydraulic brake gauge, Oil/Coolant temps, HV battery `%`, right-wing Media/Trip/TPMS/Charging widgets, and HUD navigation. *(Work in progress)* |
 
 ---
 
@@ -43,15 +49,7 @@ cd mgu-apps
 node release/build_catalog.js
 ```
 
-Pull the latest commit from `idrive7-cluster-plus` and update the submodule pointer:
-
-```sh
-git -C idrive7-cluster-plus pull origin main
-git add idrive7-cluster-plus
-git commit -m "Update idrive7-cluster-plus"
-```
-
-Pushing a per-app `<id>@<version>` tag (for example `cluster_metrics@0.9.3`) triggers the **Publish MGU Store Release** GitHub Actions workflow, which checks out nested submodules recursively, publishes that app's `.tgz` package under its own release tag, and merges only that app's entry into the rolling `catalog` release without disturbing other apps.
+Use the **Release Component** GitHub Actions workflow (`release-component.yml`) to bump, test, package, and publish individual components (`cluster_metrics`, `mgu-localsend`, `localsend`, `dashcam_sender`) under per-app `<id>@<version>` tags while merging only the released entry into the rolling `catalog` release.
 
 </details>
 
