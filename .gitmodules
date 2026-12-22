@@ -7,3 +7,6 @@
 [submodule "idrive7-dashcam-sender"]
 	path = idrive7-dashcam-sender
 	url = https://github.com/chyiz/idrive7-dashcam-sender.git
+[submodule "idrive7-picture-frame"]
+	path = idrive7-picture-frame
+	url = https://github.com/chyiz/idrive7-picture-frame.git

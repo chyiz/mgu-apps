@@ -13,6 +13,7 @@ on:
           - localsend
           - mgu-localsend
           - dashcam_sender
+          - picture_frame
           - idrive-apps
       channel:
         description: 'Target MGU Store channel (develop = rolling test channel, release = stable main + tag)'

@@ -34,6 +34,17 @@
       },
       "test": "npm run build && npm test && rm -rf dist oap-sdk",
       "components": ["dashcam_sender"]
+    },
+    "idrive7-picture-frame": {
+      "repo": "chyiz/idrive7-picture-frame",
+      "usesKit": true,
+      "kitPath": "vendor/mgu-kit",
+      "defaultBranch": {
+        "develop": "main",
+        "release": "main"
+      },
+      "test": "npm run build && npm test && rm -rf dist oap-sdk",
+      "components": ["picture_frame"]
     }
   },
   "components": [
@@ -99,6 +110,22 @@
         "python": "idrive7-dashcam-sender/scripts/build_app.py",
         "args": ["{id}"],
         "output": "idrive7-dashcam-sender/dist/{id}@{version}.tgz"
+      }
+    },
+    {
+      "id": "picture_frame",
+      "kind": "app",
+      "repo": "idrive7-picture-frame",
+      "path": "idrive7-picture-frame/apps/picture_frame",
+      "manifest": "app.json",
+      "versionFiles": ["apps/picture_frame/app.json", "package.json"],
+      "icon": "icon.png",
+      "mguHmi": ["ID7"],
+      "uninstallable": true,
+      "build": {
+        "python": "idrive7-picture-frame/scripts/build_app.py",
+        "args": ["{id}"],
+        "output": "idrive7-picture-frame/dist/{id}@{version}.tgz"
       }
     }
   ]
