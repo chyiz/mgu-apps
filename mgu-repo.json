@@ -10,7 +10,7 @@
         "release": "main"
       },
       "test": "npm run upstream:verify && npm run build && npm test && rm -rf dist oap-sdk",
-      "components": ["cluster_metrics"]
+      "components": ["cluster-plusd", "cluster_metrics"]
     },
     "idrive7-hybrid-capture": {
       "repo": "chyiz/idrive7-hybrid-capture",
@@ -69,6 +69,20 @@
     }
   },
   "components": [
+    {
+      "id": "cluster-plusd",
+      "kind": "tool",
+      "repo": "idrive7-cluster-plus",
+      "path": "idrive7-cluster-plus/daemon",
+      "manifest": "component.json",
+      "versionFiles": ["daemon/component.json"],
+      "mguHmi": ["ID7"],
+      "uninstallable": true,
+      "build": {
+        "node": "idrive7-cluster-plus/scripts/pack_tool.js",
+        "output": "idrive7-cluster-plus/dist/{id}@{version}.tgz"
+      }
+    },
     {
       "id": "cluster_metrics",
       "kind": "app",

@@ -8,6 +8,7 @@ on:
         required: true
         type: choice
         options:
+          - cluster-plusd
           - cluster_metrics
           - hybrid_capture
           - localsend

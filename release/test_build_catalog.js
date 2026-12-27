@@ -13,6 +13,7 @@ const { execFileSync, spawnSync } = require('child_process');
 const ROOT = path.resolve(__dirname, '..');
 const SCRIPT = path.join(__dirname, 'build_catalog.js');
 const repoDoc = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
+const hasClusterPlusd = repoDoc.components.some((c) => c.id === 'cluster-plusd');
 const hasHybrid = repoDoc.components.some((c) => c.id === 'hybrid_capture');
 const hasLocalSend = repoDoc.components.some((c) => c.id === 'mgu-localsend') && repoDoc.components.some((c) => c.id === 'localsend');
 const hasDashcamSender = repoDoc.components.some((c) => c.id === 'dashcam_sender');
@@ -73,6 +74,20 @@ test('--only cluster_metrics --merge-catalog carries over untouched entries bit-
             mguHmi: ['ID7'],
         },
     ];
+    if (hasClusterPlusd) {
+        prevComponents.push({
+            id: 'cluster-plusd',
+            kind: 'tool',
+            title: 'Cluster+ Background Service',
+            description: 'Keep cluster-plusd tool',
+            author: 'chyiz',
+            version: '0.10.9',
+            artifact: { name: 'cluster-plusd@0.10.9.tgz', size: 123456, sha256: 'keep-cp-tool-sha', url: 'https://keep/cp-tool.tgz' },
+            optional: false,
+            uninstallable: true,
+            mguHmi: ['ID7'],
+        });
+    }
     if (hasHybrid) {
         prevComponents.push({
             id: 'hybrid_capture',
@@ -199,6 +214,10 @@ test('--only cluster_metrics --merge-catalog carries over untouched entries bit-
     assert(byId.get('cluster_metrics').artifact.url.startsWith('https://example.test/dev/cluster_metrics@'));
 
     const store = JSON.parse(fs.readFileSync(path.join(outDir, 'mgu-store.json'), 'utf8'));
+    if (hasClusterPlusd) {
+        assert.deepStrictEqual(byId.get('cluster-plusd'), prevComponents.find((c) => c.id === 'cluster-plusd'));
+        assert.strictEqual(store.apps['cluster-plusd'], undefined, 'tool entries must not appear in mgu-store.json apps');
+    }
     if (hasHybrid) {
         assert.deepStrictEqual(byId.get('hybrid_capture'), prevComponents.find((c) => c.id === 'hybrid_capture'));
         assert.strictEqual(store.apps.hybrid_capture.iconSha256, 'keep-hybrid-icon-sha');
@@ -229,6 +248,11 @@ if (hasHybrid) {
     test('component missing from --merge-catalog is built automatically', () => {
         const prevPath = path.join(tmpRoot, 'prev-missing-hybrid.json');
         const prevComponents = [];
+        if (hasClusterPlusd) {
+            prevComponents.push(
+                { id: 'cluster-plusd', kind: 'tool', title: 'Cluster+ Background Service', description: 'd', author: 'chyiz', version: '0.10.9', artifact: { name: 'cp-tool.tgz', size: 1, sha256: 's', url: 'u' } }
+            );
+        }
         if (hasLocalSend) {
             prevComponents.push(
                 { id: 'mgu-localsend', kind: 'tool', title: 'LocalSend Service', description: 'd', author: 'chyiz', version: '0.1.0', artifact: { name: 'ls-tool.tgz', size: 1, sha256: 's', url: 'u' } },
@@ -260,6 +284,33 @@ if (hasHybrid) {
         const files = fs.readdirSync(outDir);
         assert(files.some((f) => /^cluster_metrics@.*\.tgz$/.test(f)));
         assert(files.some((f) => /^hybrid_capture@.*\.tgz$/.test(f)), `expected missing hybrid_capture to be built: ${files}`);
+    });
+}
+
+if (hasClusterPlusd) {
+    test('--only cluster-plusd,cluster_metrics builds tool + app and keeps submodule clean', () => {
+        const outDir = path.join(tmpRoot, 'only-cp');
+        const res = runBuild(['--out', outDir, '--only', 'cluster-plusd,cluster_metrics', '--base-url', 'https://example.test/dev']);
+        assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+
+        const files = fs.readdirSync(outDir).sort();
+        assert(files.some((f) => /^cluster-plusd@.*\.tgz$/.test(f)), `expected cluster-plusd tgz in ${files}`);
+        assert(files.some((f) => /^cluster_metrics@.*\.tgz$/.test(f)), `expected cluster_metrics tgz in ${files}`);
+        assert(files.includes('cluster_metrics.png'), `expected cluster_metrics.png in ${files}`);
+
+        const cmManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'idrive7-cluster-plus', 'apps', 'cluster_metrics', 'app.json'), 'utf8'));
+        const cat = JSON.parse(fs.readFileSync(path.join(outDir, 'catalog.json'), 'utf8'));
+        assert.deepStrictEqual(cat.components.map((c) => c.id), ['cluster-plusd', 'cluster_metrics']);
+        const tool = cat.components[0];
+        const app = cat.components[1];
+        assert.strictEqual(tool.kind, 'tool');
+        assert.strictEqual(tool.optional, false);
+        assert.deepStrictEqual(tool.mguHmi, ['ID7']);
+        assert.strictEqual(app.kind, 'app');
+        assert.deepStrictEqual(app.requires, cmManifest.requires);
+
+        const store = JSON.parse(fs.readFileSync(path.join(outDir, 'mgu-store.json'), 'utf8'));
+        assert.deepStrictEqual(Object.keys(store.apps), ['cluster_metrics']);
     });
 }
 
@@ -424,7 +475,7 @@ test('release_tool.js detect-changes, resolve-component, bump-version, and list-
     // 1. detect-changes on single submodule
     const chg = runTool(['detect-changes', '--mode', 'test', '--files', 'idrive7-cluster-plus']);
     assert.strictEqual(chg.all, 'false');
-    assert.strictEqual(chg.only, 'cluster_metrics');
+    assert.strictEqual(chg.only, hasClusterPlusd ? 'cluster-plusd,cluster_metrics' : 'cluster_metrics');
     assert.strictEqual(chg.release_tools, 'false');
     const mat = JSON.parse(chg.matrix);
     assert.deepStrictEqual(mat.map((m) => m.repoKey), ['idrive7-cluster-plus']);
